@@ -1,0 +1,49 @@
+name: Windows portable release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/portable.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+          architecture: x64
+      - name: Build and test Windows package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./build.ps1
+          $dir=New-Item -ItemType Directory "$env:RUNNER_TEMP/FreedomHub"
+          Copy-Item FreedomHub.exe,*.cmd,core.py,desktop_worker.py,hub.py,recovery.py,index.html,ui.js,yaml,samples,docs,README.md,LICENSE,PyYAML-LICENSE.txt -Destination $dir -Recurse
+          $p=python -c "import sys;print(sys.base_prefix)"
+          $rt=New-Item -ItemType Directory "$dir/runtime"
+          foreach($f in 'python.exe','python3.dll','python311.dll','vcruntime140.dll','vcruntime140_1.dll','LICENSE.txt'){Copy-Item "$p/$f" $rt}
+          Copy-Item "$p/DLLs" $rt -Recurse
+          robocopy "$p/Lib" "$rt/Lib" *.py /S /XD site-packages __pycache__ test tests ensurepip tkinter idlelib turtledemo /NFL /NDL
+          if($LASTEXITCODE -ge 8){throw 'Runtime copy failed'}
+          Push-Location $dir
+          ./runtime/python.exe -B -E -s -S -c "import hub, desktop_worker,sqlite3"
+          if($LASTEXITCODE){throw 'Import failed'}
+          Pop-Location
+          [IO.Compression.ZipFile]::CreateFromDirectory($dir.FullName,"$pwd/FreedomHub-Windows-x64.zip")
+          ./build.ps1 -Check
+          Copy-Item DesktopCheck.exe $dir
+          $test=Start-Process "$dir/DesktopCheck.exe" -WorkingDirectory $dir -ArgumentList '--demo' -PassThru -Wait
+          Get-Content "$dir/checks.txt"
+          if($test.ExitCode -ne 0 -or !(Select-String -Path "$dir/checks.txt" -Pattern '^PASS$' -Quiet)){throw 'Desktop test failed'}
+          Get-FileHash *.zip | Format-List
+      - name: Publish tested ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.0 FreedomHub-Windows-x64.zip --target "$env:GITHUB_SHA" --title "Freedom Hub v1.0.0 · Windows 免安装版" --notes "下载 FreedomHub-Windows-x64.zip，全部解压到可写目录，双击 FreedomHub.exe。可先打开 Demo.cmd 体验示例。支持 Windows 10/11 x64，需 .NET Framework 4.8，内置 Python。欢迎在 #1 留言。"
