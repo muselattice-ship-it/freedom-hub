@@ -1,0 +1,24 @@
+# Private data and generated output
+/Inbox/
+/Demo/
+/Backups/
+/TestProfile/
+/desktop.json*
+*.sqlite*
+*.db
+*.db-*
+*.part
+*.tmp
+*.log
+*.exe
+*.ico
+*.zip
+*.py[cod]
+__pycache__/
+.venv/
+.env*
+.vs/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

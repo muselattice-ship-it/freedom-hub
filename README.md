@@ -1,2 +1,72 @@
-# freedom-hub
-A local-first Windows inbox for Markdown reports, reading and tasks. 用本地桌面收件箱管理自动化报告、未读消息和待办。
+# Freedom Hub
+
+**把不同项目生成的 Markdown 报告，收进一个本地桌面收件箱。**
+
+A local-first Windows inbox for Markdown reports. Separate reading from action, track revisions and keep your data on your own machine.
+
+[使用指南](docs/usage.zh-CN.md) · [报告协议](docs/03_MD协议与测试.md) · [自动化提示词](报告提示词/01_通用自动化报告提示词.txt) · [贡献指南](CONTRIBUTING.md) · [MIT](LICENSE)
+
+一份构建日报可以同时包含「测试全部通过」和「请确认发布时间」。前者进入未读，打开即已读。后者进入待办，只有勾选完成才会移出。报告修订后，条目标识不变就能保留处理记录。
+
+## 快速体验
+
+**Windows 桌面版**使用 C# WinForms 和 Python。准备 64 位 Windows、.NET Framework 4.8、PowerShell 7 和 Python 3.11。确保终端能运行 python.exe。仓库提供源码，首次使用需编译。
+
+~~~powershell
+git clone https://github.com/muselattice-ship-it/freedom-hub.git
+cd freedom-hub
+pwsh -NoProfile -File .\build.ps1
+.\Demo.cmd
+~~~
+
+也可以从 GitHub 的 Code 菜单下载 ZIP，解压后在项目目录运行最后两行。点「载入演示报告」体验操作。正式使用时运行 Start.cmd，选择监听目录或将报告放入 Inbox。演示和正式数据库相互隔离。
+
+**只想体验阅读与分类**时，可直接运行以下命令，启动兼容版网页界面。该模式只监听本机回环地址，部分桌面管理功能不可用。
+
+~~~console
+python hub.py --demo
+~~~
+
+## 如何接入自己的项目
+
+1. 让脚本或 AI 定期生成一份 UTF-8 Markdown。参考[模拟样例](报告提示词/示例)或直接复用[输出提示词](报告提示词/01_通用自动化报告提示词.txt)。
+2. 为每类任务固定 task_id，为每期报告设置独立 id。修改同一期报告时递增 revision。
+3. 将文件完整写入监听目录。建议先写 .part，完成后改为 .md。应用每两秒扫描一次，连续两次稳定后入库。
+
+Freedom Hub 负责接收文件。定时执行、联网研究和跨设备同步由报告生成方负责。
+
+## 主要功能
+
+| 使用场景 | 桌面端行为 |
+| --- | --- |
+| 阅读日报 | 未读计数、分段阅读、搜索、收藏、重点和历史版本 |
+| 处理任务 | 截止日期、逾期优先、完成与恢复、消息和待办互转 |
+| 检查漏报 | 按任务标识和北京时间提示当天未到的报告 |
+| 本地维护 | SQLite 快照、恢复前保护副本、自动重连与隐私显示模式 |
+
+## 复用与开发
+
+| 入口 | 用途 |
+| --- | --- |
+| [core.py](core.py) | 校验 YAML 文件头、解析条目、稳定扫描与 SQLite 存储 |
+| [desktop_worker.py](desktop_worker.py) | 桌面端与 Python 之间的逐行 JSON 通信 |
+| [Desktop.cs](Desktop.cs) | Windows 悬浮窗、阅读器与系统托盘 |
+| [recovery.py](recovery.py) | 数据库快照、轮换与恢复 |
+| [hub.py](hub.py) | 可选的本地网页入口 |
+
+在其他 Python 项目中可直接调用解析器，不需要启动桌面端或创建数据库。
+
+~~~python
+from pathlib import Path
+from core import parse
+
+metadata, markdown = parse(Path("samples/01_github.md").read_bytes())
+for item in metadata["items"]:
+    print("待办" if item["action_required"] else "消息", item["title"])
+~~~
+
+## 数据与许可
+
+数据库、设置和恢复点以明文存放。隐私模式只隐藏界面和提醒。请将个人报告保存在仓库之外或受忽略的 Inbox 中，提交前检查文件清单。详见[安全说明](SECURITY.md)。
+
+项目采用 [MIT License](LICENSE)，可复制、修改、商用和再发布，请保留版权及许可声明。内附的 PyYAML 6.0.3 Python 源码遵循其[原始许可证](PyYAML-LICENSE.txt)。本仓库未附带个人数据库、正式收件箱或预编译程序。
