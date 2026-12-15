@@ -74,3 +74,7 @@ for item in metadata["items"]:
 数据库、设置和恢复点以明文存放。隐私模式只隐藏界面和提醒。请将个人报告保存在仓库之外或受忽略的 Inbox 中，提交前检查文件清单。详见[安全说明](SECURITY.md)。
 
 项目采用 [MIT License](LICENSE)，可复制、修改、商用和再发布，请保留版权及许可声明。内附的 PyYAML 6.0.3 Python 源码遵循其[原始许可证](PyYAML-LICENSE.txt)。本仓库未附带个人数据库、正式收件箱或预编译程序。
+
+## 维护与发布
+
+[更新日志](CHANGELOG.md) · [发布流程](AGENTS.md) · [构建记录](https://github.com/muselattice-ship-it/freedom-hub/actions/workflows/portable.yml)
