@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -64,7 +64,8 @@ public class Pipe : IDisposable {
  public Pipe(string root,bool demo){
   string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
   string python=new[]{"311","312","313","314","310","39"}.Select(v=>Path.Combine(local,"Programs","Python","Python"+v,"python.exe")).FirstOrDefault(File.Exists);
-  string exe=python??"python.exe";
+  string bundled=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runtime","python.exe");
+  string exe=File.Exists(bundled)?bundled:(python??"python.exe");
   string args="-I -S -u -X utf8 desktop_worker.py \""+root+"\""+(demo?" --demo":"");
   var start=new ProcessStartInfo(exe,args){
    WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,UseShellExecute=false,

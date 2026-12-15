@@ -1,5 +1,9 @@
 # Freedom Hub
 
+**[下载 Windows 64 位免安装版](https://github.com/muselattice-ship-it/freedom-hub/releases/latest)** · [留言和建议](https://github.com/muselattice-ship-it/freedom-hub/issues/1) · [报告问题](https://github.com/muselattice-ship-it/freedom-hub/issues/new/choose)
+
+在 Releases 的 Assets 中下载 FreedomHub-Windows-x64.zip，全部解压到可写目录，双击 FreedomHub.exe。首次体验可先打开 Demo.cmd。请保留 runtime 等配套文件。需要 Windows 10/11 x64 和 .NET Framework 4.8，无需安装 Python。更新前请备份数据。下方编译说明供源码用户使用。
+
 **把不同项目生成的 Markdown 报告，收进一个本地桌面收件箱。**
 
 A local-first Windows inbox for Markdown reports. Separate reading from action, track revisions and keep your data on your own machine.
