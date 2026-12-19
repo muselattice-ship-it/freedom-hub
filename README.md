@@ -12,6 +12,12 @@ A local-first Windows inbox for Markdown reports. Separate reading from action, 
 
 一份构建日报可以同时包含「测试全部通过」和「请确认发布时间」。前者进入未读，打开即已读。后者进入待办，只有勾选完成才会移出。报告修订后，条目标识不变就能保留处理记录。
 
+## 跨分类阅读
+
+![Freedom Hub 阅读中心，含五个模拟分类](docs/reader.png)
+
+从「优先处理」开始，先核对逾期和今天到期的任务，再看还没读或没做的重点。要回查处理过的内容，选「重点」或「已完成」。阅读中心可以组合分类、签发日期和搜索词，按 F11 可专注阅读，J / K 只预览。
+
 ## 快速体验
 
 **Windows 桌面版**使用 C# WinForms 和 Python。准备 64 位 Windows、.NET Framework 4.8、PowerShell 7 和 Python 3.11。确保终端能运行 python.exe。仓库提供源码，首次使用需编译。
@@ -23,7 +29,7 @@ pwsh -NoProfile -File .\build.ps1
 .\Demo.cmd
 ~~~
 
-也可以从 GitHub 的 Code 菜单下载 ZIP，解压后在项目目录运行最后两行。点「载入演示报告」体验操作。正式使用时运行 Start.cmd，选择监听目录或将报告放入 Inbox。演示和正式数据库相互隔离。
+也可以从 GitHub 的 Code 菜单下载 ZIP，解压后在项目目录运行最后两行。点「载入演示报告」体验五个分类的消息、待办与优先处理。正式使用时运行 Start.cmd，选择监听目录或将报告放入 Inbox。演示和正式数据库相互隔离。
 
 **只想体验阅读与分类**时，可直接运行以下命令，启动兼容版网页界面。该模式只监听本机回环地址，部分桌面管理功能不可用。
 
@@ -43,8 +49,8 @@ Freedom Hub 负责接收文件。定时执行、联网研究和跨设备同步�
 
 | 使用场景 | 桌面端行为 |
 | --- | --- |
-| 阅读日报 | 未读计数、分段阅读、搜索、收藏、重点和历史版本 |
-| 处理任务 | 截止日期、逾期优先、完成与恢复、消息和待办互转 |
+| 阅读日报 | 分类计数、签发日筛选、条目和 ID 搜索、专注阅读与字号调节 |
+| 处理任务 | 优先处理、截止日期、完成与恢复、消息和待办互转 |
 | 检查漏报 | 按任务标识和北京时间提示当天未到的报告 |
 | 本地维护 | SQLite 快照、恢复前保护副本、自动重连与隐私显示模式 |
 
@@ -54,7 +60,8 @@ Freedom Hub 负责接收文件。定时执行、联网研究和跨设备同步�
 | --- | --- |
 | [core.py](core.py) | 校验 YAML 文件头、解析条目、稳定扫描与 SQLite 存储 |
 | [desktop_worker.py](desktop_worker.py) | 桌面端与 Python 之间的逐行 JSON 通信 |
-| [Desktop.cs](Desktop.cs) | Windows 悬浮窗、阅读器与系统托盘 |
+| [Desktop.cs](Desktop.cs) | Windows 悬浮窗、阅读状态、Markdown 排版与系统托盘 |
+| [Reader.cs](Reader.cs) | 分类导航、条目列表、优先级显示和自适应阅读布局 |
 | [recovery.py](recovery.py) | 数据库快照、轮换与恢复 |
 | [hub.py](hub.py) | 可选的本地网页入口 |
 

@@ -40,6 +40,18 @@ def check_due(value):
     except ValueError:pass
     raise Invalid('截止日期请用双引号包围的 YYYY-MM-DD')
 
+def sections(lines):
+    """Return real item headings, skipping Markdown examples inside code fences."""
+    fence=None
+    for index,line in enumerate(lines):
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):fence=None
+            continue
+        block=re.match(r'^\s*(`{3,}|~{3,})',line)
+        if block:fence=block[1];continue
+        match=re.match(r'^##[ \t]+(.+)$',line)
+        if match:yield index,match[1].strip()
+
 def parse(data):
     require(len(data)<=LIMIT,'文件超过 2 MiB')
     raw=data.decode('utf-8-sig').replace('\r\n','\n')
@@ -57,18 +69,10 @@ def parse(data):
     require(type(tags)==list and all(type(t)==str for t in tags),'标签错误')
     require(type(d.get('items'))==list,'缺少条目数组')
     ids=set()
-    headings=[];fence=None
-    for line in body.splitlines():
-        if fence:
-            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):fence=None
-            continue
-        block=re.match(r'^\s*(`{3,}|~{3,})',line)
-        if block:fence=block[1];continue
-        match=re.match(r'^##[ \t]+(.+)$',line)
-        if match:
-            title=match[1].strip()
-            require(title not in headings,'重复二级标题：'+title[:60])
-            headings.append(title)
+    headings=set()
+    for _,title in sections(body.splitlines()):
+        require(title not in headings,'重复二级标题：'+title[:60])
+        headings.add(title)
     titles=set()
     for it in d['items']:
         fields(it,'id title priority summary')
@@ -214,5 +218,6 @@ class Hub:
                 item['action_required']=bool(enabled and not done)
                 auto=item['priority'] in ('P0','P1') or item['zone']=='重点'
                 item['focus']=auto if focus is None else bool(focus)
+                item['manual_focus']=bool(focus)
             reports.append(dict(k=k,v=v,title=d['title'],category=d['category'],date=d['date'],time=d['time'],priority=d['priority'],items=rows,at=at))
         return dict(reports=reports,errors=[str(p.relative_to(self.inbox))+' · '+s for p,s in self.errors.items()],status=self.status,inbox=str(self.inbox),demo=self.demo)

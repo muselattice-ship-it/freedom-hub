@@ -15,13 +15,13 @@ using Forms=System.Windows.Forms;
 using Drawing=System.Drawing;
 using System.Runtime.InteropServices;
 using System.Reflection;
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 public class Item {
  public string title,summary,priority,zone,id,due_date;
  public int seen,star;
  public int? score;
- public bool action_required,done,focus;
+ public bool action_required,done,focus,manual_focus;
  public bool IsTask {get{return action_required||done;}}
  public bool Checked {get{return IsTask?done:seen!=0;}}
 }
@@ -33,6 +33,7 @@ public class Report {
 public class Row {
  public Report r; public Item i;
  public string Id {get{return r.k+"\n"+r.v+"\n"+i.id;}}
+ public override string ToString(){return r.category+" · "+i.title;}
 }
 public class Data {
  public List<Report> reports=new List<Report>();
@@ -43,7 +44,7 @@ public class Reply {
  public Data state;
  public string raw,error,message,status,snapshot,prefs;
  public string[] alerts;
- public string[][] matches;
+ public string[][] matches,item_matches;
 }
 public class Options {
  public double left=-99999,top=-99999,opacity=1;
@@ -53,6 +54,7 @@ public class Options {
  public float screenScale;
  public string folder="",expected="";
  public int hour=20;
+ public int readingPercent=100;
  public bool quiet=true;
 }
 
@@ -319,7 +321,7 @@ partial class HubApp {
     if(!(c.Tag is Rectangle))continue;
     var r=(Rectangle)c.Tag;
     c.Bounds=Rect(r.X,r.Y,r.Width,r.Height,factor);
-    if(c is ListBox)((ListBox)c).ItemHeight=Px(98);
+    if(c is InboxList)((InboxList)c).ItemHeight=Px(ReaderRowHeight);
     ResizeChildren(c,ratio);
     if(!(c is Panel))c.Font=Scaled(c.Font,ratio);
    }
@@ -435,19 +437,7 @@ partial class HubApp {
   }
   protected override void OnPaint(PaintEventArgs e){
    base.OnPaint(e);if(row==null)return;
-   var g=e.Graphics;var r=row.r;var i=row.i;
-   using(var small=At(Zoom(this),9.25f))using(var label=At(Zoom(this),9f,true,"Segoe UI"))
-   using(var title=At(Zoom(this),11.5f,true))using(var copy=At(Zoom(this),10f)){
-    Rectangle badge=Rect(15,12,32,20,Zoom(this));
-    Surface(g,badge,P(9),C(i.priority=="P0"?"FDE6E7":i.priority=="P1"?"FFF0D8":"EAF0F5"),Color.Transparent);
-    Line(g,i.priority,label,badge,C(i.priority=="P0"?"A12432":i.priority=="P1"?"A25C0C":"426583"),TextFormatFlags.HorizontalCenter);
-    Line(g,r.category+Tags(i),small,new Rectangle(P(55),P(11),Width-P(159),P(22)),C("237567"),TextFormatFlags.Left);
-    Line(g,i.action_required?Due(i):(r.date==today?"今天":r.date.Substring(5))+"  "+r.time,small,new Rectangle(Width-P(103),P(11),P(87),P(22)),C(Due(i).StartsWith("逾期")?"AC422C":"63787D"),TextFormatFlags.Right);
-    int x=P(42);
-    TickBox(g,16,40,Zoom(this),i.Checked);
-    Line(g,(i.star==1?"★  ":"")+i.title,title,new Rectangle(x,P(36),Width-x-P(16),P(25)),C(i.Checked?"627576":"173238"),TextFormatFlags.Left);
-    Line(g,i.summary,copy,new Rectangle(P(16),P(63),Width-P(32),P(23)),C("53696F"),TextFormatFlags.Left);
-   }
+   DrawCard(e.Graphics,row,Width,Zoom(this));
   }
  }
 
@@ -458,7 +448,7 @@ partial class HubApp {
  PanelForm win=new PanelForm();
  ToolTip hints=new ToolTip();
  Label badge,heading,date,notice,statusText;
- Button fold,eye;
+ Button fold,eye,priorityBtn;
  Panel feed,grip;
  readonly string[] tabNames={"未读","全部","待办","重点"};
  Button[] tabs=new Button[4];
@@ -472,12 +462,28 @@ partial class HubApp {
    case "待办":return i.action_required;
    case "已完成":return i.done;
    case "重点":return i.focus;
+   case "优先处理":return Attention(i)<3;
    case "研究":return i.zone=="研究";
    default:return i.priority==f;
   }
  }
- static string Tags(Item i){
-  return (i.focus?" · 重点":i.zone=="研究"?" · 研究":"")+(i.done?" · 已完成":i.action_required?" · 待办":"");
+ // Work left to do is separate from historical, already handled highlights.
+ static int Attention(Item i){
+  if(i.Checked)return 3;
+  if(i.action_required&&!String.IsNullOrEmpty(i.due_date)){
+   int cmp=String.CompareOrdinal(i.due_date,Today());
+   if(cmp<=0)return cmp<0?0:1;
+  }
+  return i.focus?2:3;
+ }
+ static string FocusReason(Item i){
+  if(!i.focus)return "";
+  if(i.manual_focus)return "手动重点";
+  if(i.priority=="P0"||i.priority=="P1")return "重点";
+  return i.zone=="重点"&&i.score.HasValue?"重点 "+i.score.Value+" 分":"重点";
+ }
+ static string StateLabel(Item i){
+  return i.done?"已完成":i.action_required?"待办":i.seen==0?"未读":"已读";
  }
 
  static Color C(string s){return ColorTranslator.FromHtml("#"+s);}
@@ -507,7 +513,7 @@ partial class HubApp {
   b.Click+=(s,e)=>click();return b;
  }
  Button Glyph(Control host,string symbol,string hint,int x,int y,Action click,string bg="DDF3ED"){
-  var b=Btn(host,symbol,x,y,31,31,click,bg);b.Font=Face(10.5f,false,"Segoe MDL2 Assets");hints.SetToolTip(b,hint);return b;
+  var b=Btn(host,symbol,x,y,31,31,click,bg);b.Font=Face(10.5f,false,"Segoe MDL2 Assets");b.AccessibleName=hint;hints.SetToolTip(b,hint);return b;
  }
  void Tell(string msg){if(!closing)MessageBox.Show(win,msg,"Freedom Hub",MessageBoxButtons.OK,MessageBoxIcon.Information);}
  void Init(){
@@ -529,7 +535,9 @@ partial class HubApp {
   Glyph(grip,"\uE712","更多操作",244,12,()=>menu.Show(Cursor.Position));
   fold=Glyph(grip,"\uE70E","折叠 / 展开",277,12,Fold);
   Glyph(grip,"\uE921","收起到系统托盘",310,12,Hide);
-  heading=Text(win,"",18,64,280,27,13,"163C3B",true);
+  heading=Text(win,"",18,64,181,27,13,"163C3B",true);
+  priorityBtn=Btn(win,"",202,63,94,29,()=>Read(null,false,"优先处理"),"FAEEDC","8C490C");
+  hints.SetToolTip(priorityBtn,"优先处理逾期、今天到期的待办和未处理的重点");
   date=Text(win,"",18,92,315,20,9,"587475");
   eye=Glyph(win,"\uE7B3","隐私模式 · 隐藏内容并暂停提醒",303,64,Privacy,"F3F7F7");
   for(int j=0;j<tabNames.Length;j++){
@@ -539,8 +547,8 @@ partial class HubApp {
   notice=Text(win,"",17,156,317,26,9,"965921");
   notice.Cursor=Cursors.Hand;notice.Click+=(sender,eventArgs)=>{if(Issues().Length>0)Tell(String.Join("\n",Issues()));};
   feed=Put(win,new SmoothPanel{AutoScroll=true},14,162,322,330);
-  Btn(win,"全部报告",14,501,156,38,()=>Read(null));
-  Btn(win,"＋  导入报告",179,501,156,38,Pick,"126C5D","FFFFFF");
+  Btn(win,"全部报告",14,501,156,38,()=>Read(null),"126C5D","FFFFFF");
+  Btn(win,"＋  导入报告",179,501,156,38,Pick);
   statusText=Text(win,"正在连接本地收件箱…",17,543,283,32,8.5f,"587475");
   Glyph(win,"\uE72C","立即刷新",302,544,async()=>await Scan(true),"F3F7F7");
   var area=Screen.PrimaryScreen.WorkingArea;
@@ -606,7 +614,7 @@ partial class HubApp {
   int baseY=feed.Bottom+win.Px(6);
   foreach(Control c in win.Controls){
    if(c==grip)continue;
-   c.Visible=animate||!opt.folded;
+   c.Visible=(animate||!opt.folded)&&(c!=priorityBtn||!opt.privacy);
    if(c==statusText||c.Top>=win.Px(300))c.Top=baseY+(c==statusText||c.Width==win.Px(31)?win.Px(43):0);
   }
   notice.Visible=(animate||!opt.folded)&&notice.Text!="";
@@ -657,7 +665,7 @@ partial class HubApp {
   menu.Items.Add("隐私模式  开 / 关",null,(s,e)=>Privacy());
   menu.Items.Add("立即备份",null,async(s,e)=>await Backup(true));
   menu.Items.Add("恢复备份…",null,(s,e)=>Recover());
-  menu.Items.Add("设置   ·   v1.0.0",null,(s,e)=>Settings());
+  menu.Items.Add("设置   ·   v1.1.0",null,(s,e)=>Settings());
   menu.Items.Add(new Forms.ToolStripSeparator());
   menu.Items.Add(demo?"启动正式版":"启动演示版",null,(s,e)=>Process.Start(Assembly.GetExecutingAssembly().Location,demo?"":"--demo"));
   menu.Items.Add("退出"+(demo?"演示版":" Freedom Hub"),null,(s,e)=>Exit());
@@ -752,10 +760,14 @@ partial class HubApp {
   if(String.IsNullOrEmpty(i.due_date)||i.due_date.Length!=10)return "无期限";
   int diff=String.CompareOrdinal(i.due_date,Today());
   string day=i.due_date.Substring(5);
+  if(diff<0&&i.due_date.Substring(0,4)!=Today().Substring(0,4))return "逾期 "+i.due_date;
   return diff<0?"逾期 "+day:diff==0?"今天到期":i.due_date.Substring(0,4)==Today().Substring(0,4)?day+" 到期":i.due_date;
  }
  static IEnumerable<Row> Sorted(IEnumerable<Row> items,string mode){
-  return mode=="待办"?items.OrderBy(x=>String.IsNullOrEmpty(x.i.due_date)?"9999-99-99":x.i.due_date):items;
+  if(mode=="待办")return items.OrderBy(x=>String.IsNullOrEmpty(x.i.due_date)?"9999-99-99":x.i.due_date,StringComparer.Ordinal);
+  if(mode=="优先处理")return items.OrderBy(x=>Attention(x.i))
+   .ThenBy(x=>Attention(x.i)==0?x.i.due_date:"",StringComparer.Ordinal).ThenBy(x=>x.i.priority);
+  return items;
  }
  async void SetDue(Row row,string day){
   if(await Send(new{cmd="deadline",k=row.r.k,id=row.i.id,due=day})==null&&!closing)Tell("截止日期未保存，请重试。");
@@ -870,9 +882,13 @@ partial class HubApp {
   tray.Text=win.Text+" · "+count+" 未读";
   int n=data.reports.Count(x=>x.latest&&x.date==today);
   int tasks=all.Count(x=>x.i.action_required);
+  int urgent=all.Count(x=>Match(x.i,"优先处理"));
+  priorityBtn.Text="优先处理 "+CountText(urgent);
+  priorityBtn.BackColor=C(urgent>0?"FCEACD":"E1EEEA");
+  priorityBtn.ForeColor=C(urgent>0?"8C490C":"345956");
   int overdue=all.Count(x=>Due(x.i).StartsWith("逾期"));
   int due=all.Count(x=>Due(x.i)=="今天到期");
-  heading.Text=opt.privacy?"隐私模式":(demo?"演示 · ":"")+"今日 "+n+" 份报告";
+  heading.Text=opt.privacy?"隐私模式":"今日 "+n+" 份报告";
   date.Text=opt.privacy?"内容已隐藏，提醒已暂停":"未读 "+unread+"    待办 "+tasks+"    今日到期 "+due+"    逾期 "+overdue;
   date.ForeColor=C(overdue>0&&!opt.privacy?"AA4A28":"48716B");
   eye.Text=opt.privacy?"\uED1A":"\uE7B3";
@@ -882,8 +898,9 @@ partial class HubApp {
   hints.SetToolTip(notice,String.Join("\n",issues));
   for(int j=0;j<tabNames.Length;j++){
    string f=tabNames[j];
-   tabs[j].Text=f+"  "+all.Count(x=>Match(x.i,f));
-   tabs[j].BackColor=C(f==filter?"D4EBE5":"F3F7F7");
+   tabs[j].Text=(f=="全部"?"消息":f)+"  "+CountText(all.Count(x=>Match(x.i,f)));
+   tabs[j].ForeColor=C(f==filter?"0A5D50":"405B58");
+   tabs[j].BackColor=C(f==filter?"CBE8DF":"F3F7F7");
   }
   var matches=Sorted(all.Where(x=>Match(x.i,filter)),filter).ToList();
   int scroll=feed.VerticalScroll.Value;feed.SuspendLayout();
@@ -892,14 +909,14 @@ partial class HubApp {
   if(opt.privacy||matches.Count==0){
    var box=Put(feed,new Sheet{BackColor=Color.White},0,0,322,178);
    var art=Text(box,opt.privacy?"\uE72E":all.Count==0?"\uE896":"\uE73E",0,23,322,34,16,"287569");art.Font=At(Zoom(art),19,false,"Segoe MDL2 Assets");
-   var title=Text(box,opt.privacy?"隐私模式已开启":all.Count==0?"把报告拖到这里":"暂无"+filter+"消息",0,62,322,26,11,"194C49",true);
-   var info=Text(box,opt.privacy?"内容已隐藏，提醒已暂停":all.Count==0?"也可将 .md 文件放入收件箱":filter=="重点"?"P0、P1、高分商机或手动标记的消息":filter=="待办"?"在「已完成」里取消勾选即可恢复":filter=="全部"?"需要确认或执行的事项请到「待办」查看":"在「全部」里取消勾选即可恢复未读",0,89,322,21,9,"5F7475");
+   var title=Text(box,opt.privacy?"隐私模式已开启":all.Count==0?"把报告拖到这里":filter=="待办"?"暂无待办":filter=="全部"?"暂无消息":"暂无"+filter+"消息",0,62,322,26,11,"194C49",true);
+   var info=Text(box,opt.privacy?"内容已隐藏，提醒已暂停":all.Count==0?"也可将 .md 文件放入收件箱":filter=="重点"?"P0、P1、高分商机或手动标记的条目":filter=="待办"?"在「已完成」里取消勾选即可恢复":filter=="全部"?"需要确认或执行的事项请到「待办」查看":"在「消息」里取消勾选即可恢复未读",0,89,322,21,9,"5F7475");
    art.TextAlign=title.TextAlign=info.TextAlign=ContentAlignment.MiddleCenter;
    if(!opt.privacy&&all.Count==0)Btn(box,demo?"载入演示报告":"打开收件箱",94,123,134,34,async()=>{if(demo)await Send(new{cmd="samples"});else OpenFolder();});
   }else{
    int k=0;
    foreach(var row in matches.Take(30)){
-    var card=Put(feed,new Sheet{BackColor=Color.White,row=row,today=today,Cursor=Cursors.Hand,AccessibleName=row.i.title,AccessibleRole=AccessibleRole.PushButton},0,k++*108,matches.Count>3?302:322,101);
+    var card=Put(feed,new Sheet{BackColor=Color.White,row=row,today=today,Cursor=Cursors.Hand,AccessibleName=RowDescription(row),AccessibleRole=AccessibleRole.PushButton},0,k++*108,matches.Count>3?302:322,101);
 
     card.MouseClick+=(s,e)=>{if(e.Button!=MouseButtons.Left)return;
      if(e.X<win.Px(43)&&e.Y>=win.Px(31)&&e.Y<=win.Px(66))ToggleBox(row);
@@ -927,7 +944,11 @@ partial class HubApp {
 
  Form Dialog(string title,int w,int h){
   var d=new PixelWindow{Text=win.Text+"  /  "+title,ClientSize=new Size(Px(w,initial),Px(h,initial)),StartPosition=FormStartPosition.CenterScreen,Icon=icon,Font=Face(),BackColor=C("F3F7F7"),TopMost=false,KeyPreview=true,AutoScaleMode=AutoScaleMode.None};
-  d.MinimumSize=d.Size;d.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)d.Close();};return d;
+  d.MinimumSize=d.Size;d.KeyDown+=(s,e)=>{
+   if(e.KeyCode!=Keys.Escape)return;
+   if(d==reader&&readingOnly)SetReadingOnly(false);else d.Close();
+   e.SuppressKeyPress=true;
+  };return d;
  }
  void Settings(){
   Restore();if(settings!=null){settings.Activate();return;}
@@ -994,7 +1015,13 @@ partial class HubApp {
   protected override void OnSelectedIndexChanged(EventArgs e){
    Invalidate();base.OnSelectedIndexChanged(e);
   }
-  public bool choosing;
+  public bool choosing,previewing;
+  protected override void OnKeyDown(KeyEventArgs e){
+   previewing=e.KeyCode==Keys.Up||e.KeyCode==Keys.Down||e.KeyCode==Keys.Home||e.KeyCode==Keys.End||e.KeyCode==Keys.PageUp||e.KeyCode==Keys.PageDown;
+   base.OnKeyDown(e);
+  }
+  protected override void OnKeyUp(KeyEventArgs e){previewing=false;base.OnKeyUp(e);}
+  protected override void OnLostFocus(EventArgs e){previewing=false;base.OnLostFocus(e);}
   public Action commit;
   bool held;
   protected override void WndProc(ref Message m){
@@ -1031,33 +1058,16 @@ partial class HubApp {
  TextBox search;
  RichTextBox body;
  Label brief;
- void Summary(string text){
-  float z=Zoom(body);
-  int top=Px(123,z);
-  brief.Visible=false;
-  if(!String.IsNullOrWhiteSpace(text)){
-   var pad=new Padding(Px(14,z),Px(9,z),Px(14,z),Px(9,z));
-   brief.Padding=pad;
-   brief.Text=text;
-   int h=TextRenderer.MeasureText(text,brief.Font,new Size(Math.Max(1,brief.Width-pad.Horizontal),int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height+pad.Vertical;
-   brief.Height=h;brief.Visible=true;
-   top=brief.Bottom+Px(15,z);
-  }
-  body.SetBounds(body.Left,top,body.Width,Math.Max(Px(100,z),body.Parent.ClientSize.Height-top-Px(20,z)));
- }
  ComboBox cats,kind;
  CheckBox versions;
  InboxList list;
  Label subject,meta;
  Button todoBtn,fullBtn,moreBtn,filters;
- Button[] views;
- readonly string[] readerViews={"未读","全部消息","待办","已完成"};
  Row selected;
  bool updating,source,full;
- string markAfterRead;
+ string markAfterRead,readingMessage;
  int ticket,queryId;
  string preferred;
- static bool TaskView(string view){return view=="待办"||view=="已完成";}
  void ToggleBox(Row row){
   if(row.i.IsTask)ToggleTask(row);else ToggleSeen(row);
  }
@@ -1065,7 +1075,7 @@ partial class HubApp {
  void ToggleSeen(Row x){
   if(x==null||x.i.IsTask)return;
   if(markAfterRead==x.Id)markAfterRead=null;
-  if(reader!=null&&selected!=null&&selected.Id==x.Id&&(string)kind.SelectedItem=="未读")dismiss=x.Id;
+  if(reader!=null&&selected!=null&&selected.Id==x.Id)dismiss=x.Id;
   Change(x,"seen",x.i.seen==0);
  }
  void ToggleTask(Row x){
@@ -1086,129 +1096,72 @@ partial class HubApp {
    if(i.action_required||i.done)m.Items.Add("转回消息",null,(a,b)=>Change(x,"todo",false));
    DueMenu(m,x);
    m.Items.Add(new ToolStripSeparator());
+   m.Items.Add(readingOnly?"恢复列表    F11":"专注阅读    F11",null,(a,b)=>SetReadingOnly(!readingOnly));
    m.Items.Add(source?"返回阅读":"查看源文件",null,(a,b)=>ToggleRaw());
   });
  }
  void ToggleRaw(){source=!source;ShowRow();}
- void FilterMenu(){
-  Popup(filters,m=>{
-   var category=new ToolStripMenuItem("分类  ·  "+(string)cats.SelectedItem);
-   foreach(string label in cats.Items){
-    var item=new ToolStripMenuItem(label){Checked=label==(string)cats.SelectedItem};
-    item.Click+=(s,e)=>cats.SelectedItem=label;category.DropDownItems.Add(item);
-   }
-   m.Items.Add(category);
-   foreach(string label in new[]{"所有条目","收藏","重点","已读","研究","P0","P1","P2","P3"}){
-    var item=new ToolStripMenuItem(label){Checked=(string)kind.SelectedItem==label};
-    item.Click+=(s,e)=>kind.SelectedItem=label;m.Items.Add(item);
-   }
-   m.Items.Add(new ToolStripSeparator());
-   var old=new ToolStripMenuItem("包含旧版"){Checked=versions.Checked};
-   old.Click+=(s,e)=>{versions.Checked=!versions.Checked;FilterReader(false);};m.Items.Add(old);
-   m.Items.Add("清空筛选",null,(s,e)=>{updating=true;search.Clear();cats.SelectedIndex=kind.SelectedIndex=0;versions.Checked=false;updating=false;FilterReader(false);});
-  });
- }
- void Read(Row row,bool inbox=false){
+ void Read(Row row,bool inbox=false,string requestedView=null){
   Restore();
   if(opt.privacy){Tell("隐私模式已开启。请点击眼睛图标后查看。");return;}
-  string view=inbox?"未读":row==null?"所有条目":"全部消息";
+  string view=requestedView??(inbox?"未读":row==null?"所有条目":"全部消息");
   if(row!=null){
    if(row.i.IsTask)view=row.i.done?"已完成":"待办";
    else if(filter=="未读"&&row.i.seen==0)view=filter;
   }
-  dismiss=null;
+  dismiss=readingMessage=null;dateRange=0;
   source=full=false;preferred=row==null?null:row.Id;markAfterRead=row!=null&&!row.i.IsTask?row.Id:null;
   updating=true;
+  readingOnly=false;
   if(reader!=null){
+   LayoutReader();
    search.Clear();cats.SelectedIndex=0;kind.SelectedItem=view;versions.Checked=false;updating=false;RefreshReader();
    reader.WindowState=FormWindowState.Normal;reader.Activate();return;
   }
-  var d=reader=Dialog("收件箱",960,608);d.BackColor=Color.White;
-  d.FormClosed+=(s,e)=>{reader=null;displayed=null;selected=null;ticket++;queryId++;cats.Dispose();kind.Dispose();versions.Dispose();};
-  var side=Put(d,new SmoothPanel{BackColor=C("F3F7F6")},0,0,330,608);
-  side.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left;
-  var bar=Put(side,new SmoothPanel{BackColor=Color.White},16,18,230,37);
-  Text(bar,"\uE721",12,0,26,37).Font=Face(11,false,"Segoe MDL2 Assets");
-  search=Put(bar,new TextBox{Font=Face(10.5f),BorderStyle=BorderStyle.None,ForeColor=C("25403F")},39,8,182,24);
-  hints.SetToolTip(search,"搜索标题、摘要和正文");
-  var hint=Text(bar,"搜索消息",40,0,182,37,10,"657977");hint.Click+=(a,b)=>search.Focus();
-  hint.BringToFront();search.GotFocus+=(a,b)=>hint.Hide();search.LostFocus+=(a,b)=>hint.Visible=search.Text.Length==0;
-  filters=Btn(side,"筛选",253,18,61,37,FilterMenu,"E5EFEB");
+  var working=Screen.FromControl(win).WorkingArea;
+  int width=Math.Max(734,Math.Min(1200,(int)(working.Width/initial)-36));
+  int height=Math.Max(420,Math.Min(740,(int)(working.Height/initial)-66));
+  var d=(PixelWindow)(reader=Dialog("阅读中心",width,height));d.BackColor=Color.White;
+  d.MinimumSize=new Size(d.Px(734),d.Px(420));
+  d.FormClosed+=(s,e)=>{
+   reader=null;displayed=null;selected=null;summaryText=null;ticket++;queryId++;
+   cats.Dispose();kind.Dispose();versions.Dispose();categoryLinks.Clear();
+  };
   cats=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
   kind=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
-  kind.Items.AddRange(new[]{"全部消息","未读","已读","待办","已完成","重点","收藏","研究","P0","P1","P2","P3","所有条目"});kind.SelectedItem=view;
+  kind.Items.AddRange(readerViews.Concat(new[]{"已读","研究","P0","P1","P2","P3"}).ToArray());kind.SelectedItem=view;
   versions=new CheckBox();
-  views=new Button[readerViews.Length];
-  for(int j=0;j<views.Length;j++){
-   string label=readerViews[j];
-   views[j]=Btn(side,label,10+j*77,69,76,34,()=>kind.SelectedItem=label);
-   views[j].Font=Face(9);
-  }
-  list=Put(side,new InboxList{check=ToggleBox,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=Px(98,initial),BackColor=side.BackColor,BorderStyle=BorderStyle.None,IntegralHeight=false},8,116,314,483);
-  hints.SetToolTip(views[0],"勾选方框后，消息会从未读列表隐藏");
-  hints.SetToolTip(views[1],"取消勾选可将消息放回未读列表");
-  hints.SetToolTip(views[2],"勾选即可完成，任务会从待办移出");
-  hints.SetToolTip(views[3],"取消勾选可恢复待办");
-  list.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left;
-  list.DrawItem+=(s,e)=>{
-   if(e.Index<0||e.Index>=list.Items.Count)return;
-   var x=(Row)list.Items[e.Index];var i=x.i;float z=Zoom(list);
-   int w=(int)(e.Bounds.Width/z);
-   if(e.Bounds.Width<=0||e.Bounds.Height<=0)return;
-   var saved=e.Graphics.Save();var g=e.Graphics;g.TranslateTransform(0,e.Bounds.Top);
-   using(var bg=new SolidBrush(side.BackColor))g.FillRectangle(bg,0,0,e.Bounds.Width,e.Bounds.Height);
-   bool active=(e.State&DrawItemState.Selected)!=0;
-   if(active)Surface(g,Rect(3,2,w-6,93,z),Px(12,z),C("DCEFE9"),Color.Transparent);
-   using(var small=At(z,9.25f))using(var title=At(z,11.5f,true))using(var copy=At(z,10)){
-    TickBox(g,15,16,z,i.Checked);
-    g.Restore(saved);
-    Func<int,int,int,int,float,Rectangle> cell=(left,top,width,height,scale)=>{
-     var rect=Rect(left,top,width,height,scale);rect.Offset(0,e.Bounds.Top);return rect;
-    };
-    Line(g,(i.star==1?"★ ":"")+i.title,title,cell(43,11,w-56,27,z),C(i.Checked?"607573":"153833"),TextFormatFlags.Left);
-    Line(g,i.summary,copy,cell(43,39,w-57,24,z),C("465E5C"),TextFormatFlags.Left);
-    Line(g,x.r.category+Tags(i),small,cell(43,65,w-150,20,z),C("49716C"),TextFormatFlags.Left);
-    Line(g,i.action_required?Due(i):x.r.date.Substring(5),small,cell(w-105,65,91,20,z),C(Due(i).StartsWith("逾期")?"AC422C":"56706C"),TextFormatFlags.Right);
-   }
-
-  };
-  var detail=Put(d,new SmoothPanel{BackColor=Color.White},330,0,630,608);detail.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top|AnchorStyles.Bottom;
-  meta=Text(detail,"",34,21,320,32,10,"4F726B");
-  todoBtn=Btn(detail,"",367,19,107,36,()=>ToggleTask(selected),"126C5D","FFFFFF");
-  fullBtn=Btn(detail,"全文",480,19,66,36,()=>{full=source||!full;source=false;ShowRow();},"EFF5F3");
-  moreBtn=Btn(detail,"···",553,19,43,36,More,"EFF5F3");moreBtn.Font=Face(13,true);
-  hints.SetToolTip(moreBtn,"消息与待办操作、重点、收藏和源文件");
-  foreach(var b in new[]{todoBtn,fullBtn,moreBtn})b.Anchor=AnchorStyles.Right|AnchorStyles.Top;
-  subject=Text(detail,"",32,67,566,43,18,"112F30",true);
-  subject.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
-  brief=Put(detail,new Label{Font=Face(11.5f,true),UseMnemonic=false,BackColor=C("E9F5F0"),ForeColor=C("145B50"),TextAlign=ContentAlignment.MiddleLeft,Visible=false},34,119,562,50);
-  brief.Anchor=subject.Anchor;
-  body=Put(detail,new RichTextBox{ReadOnly=true,DetectUrls=false,WordWrap=true,ScrollBars=RichTextBoxScrollBars.Vertical,Font=Face(12),BorderStyle=BorderStyle.None,ForeColor=C("243F41"),BackColor=Color.White,MaxLength=int.MaxValue},35,123,565,465);
-  body.Anchor=detail.Anchor;
-  d.Shown+=(a,b)=>d.BeginInvoke(new Action(()=>{if(!d.IsDisposed)list.Focus();}));
-  d.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.F){search.Focus();search.SelectAll();e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.Enter){ToggleTask(selected);e.SuppressKeyPress=true;}};
-
+  BuildNavigation();BuildStream();BuildDetail();
+  d.resized=()=>{d.MinimumSize=new Size(d.Px(734),d.Px(420));LayoutReader();};
+  d.ClientSizeChanged+=(s,e)=>LayoutReader();
+  d.Shown+=(a,b)=>d.BeginInvoke(new Action(()=>{if(!d.IsDisposed){LayoutReader();list.Focus();}}));
+  d.KeyDown+=Shortcut;
+  LayoutReader();
   list.commit=()=>{
    if(updating||list.SelectedIndex<0)return;
    var next=list.SelectedItem as Row;
    if(next==selected){
-    if(!next.i.IsTask&&next.i.seen==0&&markAfterRead!=next.Id){
+    if(!list.previewing&&!next.i.IsTask&&next.i.seen==0&&markAfterRead!=next.Id){
      markAfterRead=next.Id;ShowRow();
     }
     return;
    }
-   selected=next;source=full=false;markAfterRead=selected.i.IsTask?null:selected.Id;ShowRow();
+   selected=next;source=full=false;markAfterRead=selected.i.IsTask||list.previewing?null:selected.Id;ShowRow();
   };
   list.SelectedIndexChanged+=(s,e)=>{if(!list.choosing)list.commit();};
-  search.TextChanged+=(s,e)=>{hint.Visible=!search.Focused&&search.Text.Length==0;FilterReader(true);};
+  search.TextChanged+=(s,e)=>{RefreshSearchBox();FilterReader(true);};
   cats.SelectedIndexChanged+=(s,e)=>FilterReader(false);kind.SelectedIndexChanged+=(s,e)=>FilterReader(false);
 
   updating=false;RefreshReader();d.Show();d.Activate();
  }
  void RefreshReader(bool keep=false){
-  updating=true;var category=(string)cats.SelectedItem;
-  cats.Items.Clear();cats.Items.Add("全部分类");cats.Items.AddRange(data.reports.Select(r=>r.category).Distinct().ToArray());
-  cats.SelectedItem=category;if(cats.SelectedIndex<0)cats.SelectedIndex=0;
+  updating=true;
+  var category=cats.SelectedIndex>0?(string)cats.SelectedItem:null;
+  cats.Items.Clear();cats.Items.Add("全部分类");
+  var categories=data.reports.Where(r=>r.latest||versions.Checked).Select(r=>r.category).Distinct().OrderBy(x=>x).ToArray();
+  cats.Items.AddRange(categories);
+  cats.SelectedIndex=category==null?0:1+Array.IndexOf(categories,category);
+  SyncCategories();
   updating=false;FilterReader(false,keep);
  }
  async void FilterReader(bool wait,bool keep=false){
@@ -1216,49 +1169,57 @@ partial class HubApp {
   int n=++queryId;
   string q=search.Text.Trim(),cat=(string)cats.SelectedItem,f=(string)kind.SelectedItem;
   string focus=preferred??(selected==null?null:selected.Id);
-  var hits=new HashSet<string>();
+  var hits=new HashSet<string>();var sections=new HashSet<string>();
   if(q!=""){
    if(wait)await Task.Delay(200);
    if(n!=queryId)return;
    var res=await Send(new{cmd="search",text=q});
    if(n!=queryId||reader==null)return;
-   if(res!=null)foreach(var a in res.matches)hits.Add(a[0]+"\n"+a[1]);
+   if(res==null){streamTitle.Text="搜索失败，请重试";return;}
+   foreach(var a in res.matches)hits.Add(a[0]+"\n"+a[1]);
+   foreach(var a in res.item_matches)sections.Add(a[0]+"\n"+a[1]+"\n"+a[2]);
   }
   preferred=null;updating=true;
   int previousIndex=list.SelectedIndex;
   int top=keep?list.TopIndex:0;
   list.BeginUpdate();list.Items.Clear();
   int[] counts=new int[readerViews.Length];int idx=-1;
+  var grouped=new Dictionary<string,int>();
+  var day=Today();
+  var firstDay=dateRange==1?day:DateTime.UtcNow.AddHours(8).AddDays(-6).ToString("yyyy-MM-dd");
   foreach(var x in Sorted(rows,f)){
    var r=x.r;var i=x.i;
-   if(!r.latest&&versions.Checked!=true || cats.SelectedIndex>0&&r.category!=cat)continue;
-
-   if(q!=""&&!hits.Contains(r.k+"\n"+r.v)&&(r.title+i.title+i.summary).IndexOf(q,StringComparison.OrdinalIgnoreCase)<0)continue;
-
+   if(!r.latest&&!versions.Checked)continue;
+   if(dateRange!=0&&(String.CompareOrdinal(r.date,firstDay)<0||String.CompareOrdinal(r.date,day)>0))continue;
+   if(q!=""&&!hits.Contains(r.k+"\n"+r.v)&&!sections.Contains(x.Id))continue;
+   bool matches=Match(i,f);
+   if(matches){
+    int total;
+    grouped.TryGetValue(r.category,out total);grouped[r.category]=total+1;
+   }
+   if(cats.SelectedIndex>0&&r.category!=cat)continue;
    for(int j=0;j<counts.Length;j++)if(Match(i,readerViews[j]))counts[j]++;
-   if(!Match(i,f))continue;
+   if(!matches)continue;
    if(x.Id==focus)idx=list.Items.Count;
    list.Items.Add(x);
   }
   selected=null;
   // Keep a just-opened message visible while reading, never a converted task.
-  if(keep&&idx<0&&focus!=null&&focus!=dismiss&&!TaskView(f))
-   selected=rows.FirstOrDefault(z=>z.Id==focus&&z.r.latest&&!z.i.IsTask);
+  if(keep&&idx<0&&focus!=null&&focus==readingMessage&&focus!=dismiss&&(f=="未读"||f=="优先处理"))
+   selected=rows.FirstOrDefault(z=>z.Id==focus&&z.r.latest&&!z.i.IsTask&&z.i.Checked);
   dismiss=null;
+  if(selected==null)readingMessage=null;
   if(keep&&idx<0&&selected==null){
    markAfterRead=null;source=full=false;
    idx=Math.Min(previousIndex,list.Items.Count-1);
   }
   if(selected==null&&list.Items.Count>0){list.SelectedIndex=Math.Max(idx,0);selected=(Row)list.SelectedItem;}
   if(keep&&top>=0&&top<list.Items.Count)list.TopIndex=top;
+  if(list.SelectedIndex>=0&&(list.SelectedIndex<list.TopIndex||list.GetItemRectangle(list.SelectedIndex).Bottom>list.ClientSize.Height))
+   list.TopIndex=Math.Max(0,list.SelectedIndex-Math.Max(0,list.ClientSize.Height/list.ItemHeight-1));
+  if(selected==null||selected.Id!=focus){source=full=false;markAfterRead=null;}
   list.EndUpdate();list.Invalidate();
-  for(int j=0;j<views.Length;j++){
-   string label=readerViews[j];
-   views[j].Text=(label=="全部消息"?"全部":label)+" "+(counts[j]>99?"99+":counts[j].ToString());
-   views[j].BackColor=C(f==label?"D7EBE5":"F3F7F6");
-  }
-  filters.Text=!readerViews.Contains(f)?f:cats.SelectedIndex>0||versions.Checked?"筛选 •":"筛选";
-  reader.Text=win.Text+"  /  "+f+(cats.SelectedIndex>0?"  ·  "+cat:"");
+  UpdateCounts(counts,grouped,f);
   updating=false;ShowRow(keep);
  }
  void Flag(string name){
@@ -1419,23 +1380,21 @@ partial class HubApp {
  string displayed;
  async void ShowRow(bool keep=false){
   int n=++ticket;var x=selected;
-  foreach(var b in new[]{todoBtn,fullBtn,moreBtn})b.Visible=x!=null;
+  DetailHeader(x);
   if(x==null){
-   Summary(null);displayed=null;meta.Text="";
+   displayed=null;
    string mode=(string)kind.SelectedItem;
-   subject.Text=mode=="未读"?"暂无未读消息":mode=="待办"?"暂无待办":mode=="已完成"?"暂无已完成任务":"暂无匹配消息";
-   body.Text=mode=="未读"?"可在「全部」中取消勾选，将消息放回未读。":mode=="待办"?"在「已完成」中取消勾选，即可恢复待办。":mode=="已完成"?"勾选完成的待办会显示在这里。":"请调整筛选条件或导入报告。";
+   bool filtered=search.Text.Trim().Length>0||cats.SelectedIndex>0||dateRange!=0;
+   subject.Text=filtered?"没有匹配的条目":mode=="优先处理"?"优先事项已清空":mode=="未读"?"暂无未读消息":mode=="待办"?"暂无待办":mode=="已完成"?"暂无已完成任务":"暂无匹配条目";
+   Summary(null);
+   string help=filtered?"可以清空筛选，或选择其他分类。":mode=="优先处理"?"逾期、今天到期和未处理的重点会显示在这里。其他任务请看「待办」。":mode=="未读"?"可在「全部消息」中取消勾选，将消息放回未读。":mode=="待办"?"在「已完成」中取消勾选，即可恢复待办。":mode=="已完成"?"勾选完成的待办会显示在这里。":"请调整筛选条件或导入报告。";
+   body.Rtf=Reading(help,"");ApplyZoom();
    return;
   }
   var i=x.i;var r=x.r;
-  subject.Text=source||full?r.title:i.title;hints.SetToolTip(subject,r.title);
-  meta.Text=r.category+"   ·   "+r.date+" "+r.time+(i.done?"   ·   已完成":i.action_required?"   ·   "+Due(i):i.focus?"   ·   重点":"");
-  hints.SetToolTip(meta,i.priority+"  ·  v"+r.v+"  ·  入库时间 "+r.at);
-  todoBtn.Text=i.done?"恢复待办":i.action_required?"完成待办":"转为待办";
-  fullBtn.Text=source?"返回":full?"单条":"全文";
-  hints.SetToolTip(meta,meta.Text+"  "+i.due_date+"  "+i.priority+"  ·  v"+r.v);
   string key=x.Id+"|"+r.v+"|"+r.at+"|"+full+"|"+source;
   if(keep&&displayed==key&&markAfterRead==null)return;
+  Summary(null);
   displayed=null;
   var delay=Task.Delay(160);
   var read=Send(new{cmd="read",k=r.k,v=r.v});
@@ -1452,11 +1411,12 @@ partial class HubApp {
   Summary(abstractText);
   if(!source)body.Rtf=Reading(content,subject.Text);
   else body.Text=content.Replace("\n","\r\n").Replace("\r\r\n","\r\n");
+  ApplyZoom();
   }finally{body.Parent.ResumeLayout();}
   displayed=key;body.Select(0,0);body.ScrollToCaret();
   if(markAfterRead==x.Id){
    markAfterRead=null;
-   if(!i.IsTask&&i.seen==0)Change(x,"seen",true);
+   if(!i.IsTask&&i.seen==0){readingMessage=x.Id;Change(x,"seen",true);}
   }
  }
 }

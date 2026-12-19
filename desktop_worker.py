@@ -1,10 +1,48 @@
 """Private line-based channel for FreedomHub.exe. No web server."""
+import datetime as dt
 import sys, json, sqlite3
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 import recovery
-from core import Hub, LIMIT, Invalid
+from core import Hub, LIMIT, Invalid, sections
+
+
+def search_reports(db, text):
+    """Match shared report fields/preamble globally, and item text within its own section."""
+    q = text.strip().casefold()
+    matches, item_matches = [], []
+    for k, version, meta, raw in db.execute('SELECT k, rev, meta, raw FROM reports'):
+        key = [k, str(version)]
+        content = raw.partition('\n---\n')[2]
+        body_hit = q in content.casefold()
+        if not body_hit and q not in meta.casefold():
+            continue
+        report = json.loads(meta)
+        if any(q in report[field].casefold() for field in
+               ('task_id', 'id', 'title', 'summary', 'category', 'date')):
+            matches.append(key)
+            continue
+        items = report['items']
+        hits = {i['id'] for i in items if any(q in i[f].casefold()
+                                              for f in ('id', 'title', 'summary'))}
+        if body_hit:
+            lines = content.splitlines()
+            headings = list(sections(lines))
+            if not headings or q in '\n'.join(lines[:headings[0][0]]).casefold():
+                matches.append(key)
+                continue
+            by_title = {i['title']: i['id'] for i in items}
+            for pos, (start, title) in enumerate(headings):
+                end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+                if title in by_title and q in '\n'.join(lines[start:end]).casefold():
+                    hits.add(by_title[title])
+        if hits and len(hits) == len(items):
+            matches.append(key)
+        else:
+            item_matches.extend(key + [i] for i in sorted(hits))
+    return dict(matches=matches, item_matches=item_matches)
+
 
 class Desktop:
     def __init__(self, root, demo):
@@ -96,15 +134,14 @@ class Desktop:
         if cmd == 'flag':
             h.flag(obj['k'], obj['id'], obj['name'])
         elif cmd == 'search':
-            q = obj['text'].strip().casefold()
-            matches = [[k, str(v)] for k, v, raw in h.db.execute('SELECT k,rev,raw FROM reports')
-                       if q in raw.partition('\n---\n')[2].casefold()]
-            return dict(matches=matches)
+            return search_reports(h.db, obj['text'])
         elif cmd in ('import','samples'):
             if cmd == 'samples':
                 if not self.demo:
                     raise Invalid('样本仅限演示模式')
                 paths = [BASE/'samples'/name for name in ('01_github.md','02_fund.md')]
+                paths.extend(sorted((BASE/'samples'/'reading').glob('*.md')))
+                day = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
             else:
                 paths = [Path(p) for p in obj['paths']]
             messages = []
@@ -114,7 +151,14 @@ class Desktop:
                         msg = '只接受 .md 文件'
                     else:
                         with p.open('rb') as f:
-                            msg = h.accept(f.read(LIMIT+1))
+                            data = f.read(LIMIT+1)
+                        # Only the bundled demo templates follow today's date. Never rewrite user files.
+                        if cmd == 'samples' and p.parent.name == 'reading':
+                            data = (data.replace(b'20260601', day.strftime('%Y%m%d').encode())
+                                    .replace(b'2026-05-31', b'{{yesterday}}')
+                                    .replace(b'2026-06-01', day.isoformat().encode())
+                                    .replace(b'{{yesterday}}', (day - dt.timedelta(days=1)).isoformat().encode()))
+                        msg = h.accept(data)
                 except OSError:
                     msg = '文件读取失败'
                 messages.append(p.name + '  ·  ' + msg)

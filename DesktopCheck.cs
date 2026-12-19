@@ -1,4 +1,4 @@
-﻿using System;using System.IO;using System.Linq;using System.Threading.Tasks;using System.Windows.Forms;using System.Drawing;partial class HubApp {
+using System;using System.IO;using System.Linq;using System.Threading.Tasks;using System.Windows.Forms;using System.Drawing;partial class HubApp {
  void AssertOk(bool ok,string name){
   if(!ok)throw new Exception("FAIL "+name+" / "+status);
   File.AppendAllText("checks.txt","OK "+name+"\n");
@@ -10,7 +10,12 @@
   using(var g=Graphics.FromImage(bitmap)){
    var origin=body.PointToScreen(Point.Empty);
    int x=origin.X-reader.Left,y=origin.Y-reader.Top;
-   int[] rect=new[]{x,y,x+body.ClientSize.Width,y+body.ClientSize.Height}.Select(v=>(int)(v*15/initial)).ToArray();
+   // EM_FORMATRANGE uses target-device twips. The synthetic layout scale may differ
+   // from the actual graphics device (for example 150% on a 96 DPI runner).
+   AssertOk((!stream.Visible||stream.Right<=detail.Left+1)&&x>=detail.PointToScreen(Point.Empty).X-reader.Left&&
+     y>=byline.PointToScreen(new Point(0,byline.Height)).Y-reader.Top&&
+     x+body.ClientSize.Width<=bitmap.Width&&y+body.ClientSize.Height<=bitmap.Height,"body inside detail pane");
+   int[] rect=new[]{x,y,x+body.ClientSize.Width,y+body.ClientSize.Height}.Select(v=>(int)Math.Round(v*1440f/g.DpiX)).ToArray();
    var mem=System.Runtime.InteropServices.Marshal.AllocHGlobal(2*IntPtr.Size+40);
    var dc=g.GetHdc();
    try{
@@ -25,7 +30,7 @@
    }
   }
  }
- void Shot(Form w,string name){using(var b=new Bitmap(w.Width,w.Height)){w.DrawToBitmap(b,new Rectangle(0,0,w.Width,w.Height));if(w==reader)CaptureText(b,name=="article");b.Save(name+".png");}} async Task Until(Func<bool> readyNow,string name){
+ void Shot(Form w,string name){using(var b=new Bitmap(w.Width,w.Height)){w.DrawToBitmap(b,new Rectangle(0,0,w.Width,w.Height));if(w==reader)CaptureText(b,name!="history");b.Save(name+".png");}} async Task Until(Func<bool> readyNow,string name){
   for(int z=0;z<90&&!readyNow();z++)await Task.Delay(80);
   AssertOk(readyNow(),name);
  }
@@ -34,6 +39,119 @@
   var point=new IntPtr(((target.Top+win.Px(23))<<16)|win.Px(23));
   FormatPage(list.Handle,0x201,new IntPtr(1),point);
   FormatPage(list.Handle,0x202,IntPtr.Zero,point);
+ }
+ void SelectView(int index){
+  if(views[index].Visible)views[index].PerformClick();
+  else kind.SelectedItem=readerViews[index];
+ }
+ async Task CheckReader(){
+  // Let the bundled demo command populate the isolated demo store. Never open an import dialog.
+  var demoReply=await worker.Request(new{cmd="samples"});
+  AssertOk(demoReply.message.Contains("product.md")&&demoReply.message.Contains("reading.md"),"mixed demo available");
+  await Send(new{cmd="refresh"});
+  var current=rows.Where(x=>x.r.latest).ToArray();
+  AssertOk(current.Length==11&&current.Select(x=>x.r.category).Distinct().Count()==5,"five categories, no duplicate revisions");
+  var urgent=Sorted(current.Where(x=>Match(x.i,"优先处理")),"优先处理").ToArray();
+  AssertOk(urgent.Length==5&&urgent[0].i.id=="dashboard"&&urgent[1].i.id=="proofread"&&urgent[2].i.id=="scope","oldest overdue, today, then outstanding highlights");
+  var normal=current.Single(x=>x.i.id=="interview");
+  AssertOk(!Match(normal.i,"优先处理")&&Due(normal.i)=="无期限","body text alone is never a date");
+  AssertOk(Match(new Item{focus=true,action_required=true,seen=1},"优先处理")&&!Match(new Item{done=true,focus=true},"优先处理"),"task independent of seen and completed states");
+  AssertOk(!Match(new Item{focus=true,seen=1},"优先处理")&&Match(new Item{focus=true,seen=1},"重点"),"archive keeps processed highlights");
+  tabs[0].PerformClick();
+  await Task.Delay(200);
+  Shot(win,"mixed-inbox");
+  priorityBtn.PerformClick();
+  await Until(()=>displayed!=null&&list.Items.Count==urgent.Length&&selected.i.id=="dashboard","priority shortcut");
+  AssertOk(categoryLinks.Count==6&&views[4].number=="11"&&views[5].number=="5","cross-class counts");
+  var product=categoryLinks.Single(b=>b.title=="产品设计");
+  AssertOk(product.number=="2","category count scoped to view");
+  if(product.Visible)product.PerformClick();else cats.SelectedItem=product.title;
+  await Until(()=>list.Items.Count==2&&displayed!=null&&selected.i.id=="scope","category intersects priority");
+  AssertOk(views[2].number=="1"&&views[4].number=="3","view counts scoped to category");
+  dateRange=1;FilterReader(false);
+  AssertOk(list.Items.Count==2&&datesBtn.Text.Contains("今天签发"),"date filters use report date");
+  ResetReader();
+  await Until(()=>list.Items.Count==11&&displayed!=null,"reset all filters");
+  AssertOk(cats.SelectedIndex==0&&dateRange==0&&!versions.Checked,"reset all dimensions");
+  var item=current.Single(x=>x.i.id=="first-export");
+  preferred=item.Id;FilterReader(false);
+  await Until(()=>displayed!=null&&selected.Id==item.Id&&body.Text.Contains("权限窗口"),"readable mixed-category preview");
+  AssertOk(selected.i.seen==0&&brief.Visible&&body.Top>=brief.Bottom,"preview keeps message unread, summary distinct");
+  list.TopIndex=0;
+  await Task.Delay(240);
+  Shot(reader,"article");
+  var previousSize=reader.ClientSize;
+  int oldTop=list.TopIndex;
+  body.Select(1,2);
+  Shortcut(reader,new KeyEventArgs(Keys.F11));
+  AssertOk(readingOnly&&!rail.Visible&&!stream.Visible&&readingMode.Visible&&body.Width<=Px(740,initial),"focus reading bounds");
+  Shot(reader,"reading");
+  readingMode.PerformClick();
+  AssertOk(!readingOnly&&stream.Visible&&selected.Id==item.Id&&selected.i.seen==0&&list.TopIndex==oldTop&&body.SelectionLength==2,"focus reading preserves selection and preview");
+  body.Select(0,0);
+  reader.ClientSize=new Size(Px(790,initial),Px(510,initial));
+  await Task.Delay(120);
+  AssertOk(!rail.Visible&&filters.Visible&&categoryBtn.Visible&&datesBtn.Visible&&larger.Right<fullBtn.Left,"compact controls reachable");
+  string shortTitle=subject.Text;
+  subject.Text=String.Concat(Enumerable.Repeat("一个比较长的条目标题需要换行才能读清楚",3));
+  LayoutArticle();
+  AssertOk(subject.Height>=subject.Font.Height*2&&byline.Top>=subject.Bottom&&body.Top>=byline.Bottom&&body.Bottom<detail.Height,"long title reflows in small window");
+  subject.Text=shortTitle;
+  LayoutArticle();
+  Shot(reader,"compact");
+  reader.ClientSize=previousSize;
+  larger.PerformClick();
+  AssertOk(opt.readingPercent==110&&body.ZoomFactor>1.05f&&LoadOptions(prefs,"").readingPercent==110,"body zoom saved");
+  resetZoom.PerformClick();
+  AssertOk(opt.readingPercent==100&&body.ZoomFactor==1,"body zoom restored");
+  SelectView(5);
+  await Until(()=>displayed!=null&&selected.Id==item.Id,"highlight preview");
+  int index=list.SelectedIndex;
+  Shortcut(reader,new KeyEventArgs(Keys.K));
+  await Until(()=>displayed!=null&&list.SelectedIndex==index-1,"keyboard previous preview");
+  Shortcut(reader,new KeyEventArgs(Keys.J));
+  await Until(()=>displayed!=null&&selected.Id==item.Id&&selected.i.seen==0,"keyboard next preview without reading");
+  list.commit();
+  await Until(()=>list.Items.Count==4&&selected!=null&&selected.Id==item.Id&&selected.i.seen==1&&body.Text.Contains("权限窗口"),"open priority message keeps detail while removing queue entry");
+  SelectView(6);
+  await Until(()=>displayed!=null&&selected.Id==item.Id&&list.Items.Cast<Row>().Any(x=>x.Id==item.Id),"processed highlight still in focus view");
+  SelectView(5);
+  await Until(()=>displayed!=null&&selected.i.id=="dashboard","remaining priorities");
+  preferred=urgent[1].Id;FilterReader(false);
+  await Until(()=>displayed!=null&&selected.i.id=="proofread","overdue preview");
+  await Task.Delay(200);
+  Shot(reader,"priority");
+  todoBtn.PerformClick();
+  await Until(()=>list.Items.Count==3&&selected.i.id!="proofread"&&rows.Any(x=>x.i.id=="proofread"&&x.i.done),"complete moves out of priority");
+  SelectView(3);
+  await Until(()=>selected.i.id=="proofread"&&displayed!=null,"completed accessible");
+  todoBtn.PerformClick();
+  await Until(()=>rows.Single(x=>x.i.id=="proofread").i.action_required,"restore overdue task");
+  ResetReader();
+  SetReadingOnly(true);
+  Shortcut(reader,new KeyEventArgs(Keys.Control|Keys.F));
+  AssertOk(!readingOnly&&stream.Visible&&search.Width>10,"search restores navigation");
+  search.Text="试读版";
+  await Until(()=>list.Items.Count==1&&selected.i.id=="proofread","hit one section only");
+  SetReadingOnly(true);SetReadingOnly(false);
+  AssertOk(search.Text=="试读版"&&list.Items.Count==1&&selected.i.id=="proofread","focus mode preserves query");
+  search.Text="demo-product";
+  await Until(()=>list.Items.Count==3&&list.Items.Cast<Row>().All(x=>x.r.category=="产品设计"),"lookup by task ID");
+  search.Text="no-such-item";search.Text="demo-studio";
+  await Until(()=>list.Items.Count==2&&list.Items.Cast<Row>().All(x=>x.r.category=="内容运营"),"latest query wins");
+  search.Clear();
+  await Until(()=>list.Items.Count==11&&displayed!=null,"search reset");
+  preferred=normal.Id;FilterReader(false);
+  await Until(()=>displayed!=null&&selected.Id==normal.Id,"pending no deadline");
+  focusBtn.PerformClick();
+  await Until(()=>selected.i.manual_focus&&meta.Text.Contains("手动重点")&&views[5].number=="5","manual focus enters priority once");
+  focusBtn.PerformClick();
+  await Until(()=>!selected.i.focus&&views[5].number=="4","remove manual focus");
+  starBtn.PerformClick();
+  await Until(()=>selected.i.star==1&&!selected.i.focus,"favorite independent of focus");
+  Privacy();
+  AssertOk(reader==null&&!priorityBtn.Visible&&feed.Controls.OfType<Sheet>().All(c=>c.row==null),"private category and priority data hidden");
+  Privacy();
  }
  async Task Test(){
   try{
@@ -102,7 +220,7 @@
    Read(rows.First(x=>x.i.id=="reader"));
    await Until(()=>selected.i.seen==1&&body.Text.Contains("未读管理")&&!body.Text.Contains("##")&&!body.Text.Contains("聚合面板"),"open section marks only one read");
    AssertOk(list.Items.Count==1&&(string)kind.SelectedItem=="未读","reader hides read item");
-   views[1].PerformClick();
+   SelectView(1);
    await Until(()=>list.Items.Count==2&&selected.i.id=="reader"&&displayed!=null,"reader all shows checked item");
    AssertOk(!body.Text.Contains("报告结束")&&body.Text.Contains("正文传输"),"clean reading view");
    body.Select(1,2);RefreshReader(true);
@@ -141,10 +259,10 @@
    tabs[0].PerformClick();AssertOk(feed.Controls.Count==1,"read removed from unread");
    ClickRowBox(list.SelectedIndex);
    await Until(()=>selected.i.seen==0&&feed.Controls.Count==2,"uncheck restores to floating inbox");
-   views[0].PerformClick();AssertOk(list.Items.Count==2,"uncheck restores to reader inbox");
+   SelectView(0);AssertOk(list.Items.Count==2,"uncheck restores to reader inbox");
    ClickRowBox(list.SelectedIndex);
    await Until(()=>list.Items.Count==1&&feed.Controls.Count==1&&selected.i.id!="reader","manual check hides selection without reading next");
-   views[1].PerformClick();
+   SelectView(1);
    ClickRowBox(list.Items.Cast<Row>().ToList().FindIndex(x=>x.i.id=="reader"));
    await Until(()=>feed.Controls.Count==2,"restore another row from all");
    list.SelectedIndex=list.Items.Cast<Row>().ToList().FindIndex(x=>x.i.id=="reader");
@@ -158,7 +276,7 @@
    tabs[2].PerformClick();
    todoBtn.PerformClick();
    await Until(()=>feed.Controls.Count==2&&list.Items.Count==1&&selected.i.id!="reader","convert message removes it from messages");
-   views[2].PerformClick();
+   SelectView(2);
    AssertOk(list.Items.Count==2&&list.Items.Cast<Row>().All(x=>x.i.IsTask&&!x.i.Checked),"tasks ignore previous read state");
    list.SelectedIndex=list.Items.Cast<Row>().ToList().FindIndex(x=>x.i.id=="reader");
    await Until(()=>selected.i.id=="reader"&&displayed!=null,"reader tasks");
@@ -169,21 +287,21 @@
    last.CheckAt(win.Px(25),win.Px(49));
    await Until(()=>list.Items.Count==0&&selected==null&&feed.Controls.OfType<Sheet>().All(c=>c.row==null)&&rows.Any(x=>x.i.id=="dashboard"&&x.i.done&&x.i.seen==0),"floating check clears last task and preserves unread");
    AssertOk(subject.Text=="暂无待办"&&views[2].Text.EndsWith("0")&&views[3].Text.EndsWith("2"),"empty detail and counters");
-   views[0].PerformClick();AssertOk(list.Items.Count==1&&selected.i.id=="overview","completed task never leaks into unread");
-   views[1].PerformClick();AssertOk(list.Items.Count==1,"completed task excluded from messages");
-   await Connect();views[3].PerformClick();
+   SelectView(0);AssertOk(list.Items.Count==1&&selected.i.id=="overview","completed task never leaks into unread");
+   SelectView(1);AssertOk(list.Items.Count==1,"completed task excluded from messages");
+   await Connect();SelectView(3);
    AssertOk(list.Items.Count==2,"completed tasks persist");
    ClickRowBox(list.Items.Cast<Row>().ToList().FindIndex(x=>x.i.id=="dashboard"));
    await Until(()=>list.Items.Count==1&&selected.i.id=="reader"&&feed.Controls.OfType<Sheet>().Any(c=>c.row!=null&&c.row.i.id=="dashboard"&&c.row.i.seen==0),"uncheck restores task without reading");
    todoBtn.PerformClick();await Until(()=>selected==null&&list.Items.Count==0&&feed.Controls.Count==2,"restore button clears completed detail");
-   views[2].PerformClick();AssertOk(list.Items.Count==2,"both restored to pending");
+   SelectView(2);AssertOk(list.Items.Count==2,"both restored to pending");
    Read(rows.First(x=>x.i.id=="dashboard"));
    await Until(()=>displayed!=null&&selected.i.id=="dashboard"&&selected.i.seen==0&&selected.i.action_required,"opening a task never marks read or done");
-   views[1].PerformClick();AssertOk(list.Items.Count==1,"only messages");
-   views[2].PerformClick();
+   SelectView(1);AssertOk(list.Items.Count==1,"only messages");
+   SelectView(2);
    Change(rows.First(x=>x.i.id=="reader"),"todo",false);
    await Until(()=>list.Items.Count==1&&rows.Any(x=>x.i.id=="reader"&&!x.i.IsTask&&x.i.seen==1),"convert back restores prior read state");
-   views[1].PerformClick();
+   SelectView(1);
    AssertOk(list.Items.Count==2&&list.Items.Cast<Row>().All(x=>!x.i.IsTask),"converted item only in messages");
    kind.SelectedItem="所有条目";AssertOk(list.Items.Count==3,"archive retains everything");
    kind.SelectedItem="收藏";AssertOk(list.Items.Count==1&&selected.i.id=="reader","favorites");
@@ -230,6 +348,7 @@
    await Scan(false);AssertOk(!ready,"waiting before retry");
    timer.Start();await Until(()=>ready,"automatic timer tick");timer.Stop();
    AssertOk(ready&&retrySeconds==2&&rows.Count==5,"automatic reconnect");
+   await CheckReader();
    File.AppendAllText("checks.txt","PASS\n");
   }catch(Exception ex){File.WriteAllText("failure.txt",ex.ToString());Environment.ExitCode=1;}
   finally{Exit();}

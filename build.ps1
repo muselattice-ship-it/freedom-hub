@@ -21,12 +21,12 @@ $name=if($Check){'DesktopCheck'}else{'FreedomHub'}
 if($PSVersionTable.PSVersion.Major -lt 7){
  $opts=@('/nologo','/target:winexe','/optimize+','/codepage:65001','/win32icon:FreedomHub.ico',"/lib:$framework\WPF",'/r:System.Web.Extensions.dll,System.Drawing.dll,System.Windows.Forms.dll',"/out:$name.exe")
  if($Check){$opts+=@('/define:CHECK','DesktopCheck.cs')}
- & "$framework\csc.exe" @opts Desktop.cs
+ & "$framework\csc.exe" @opts Desktop.cs Reader.cs
  if($LASTEXITCODE -ne 0){throw 'Compilation failed'}
  return
 }
 $refs=[Microsoft.CodeAnalysis.MetadataReference[]]@('mscorlib','System','System.Core','System.Xml','System.Web.Extensions','System.Drawing','System.Windows.Forms' | ForEach-Object { [Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile("$framework\$_.dll") })
-$files=@('Desktop.cs')
+$files=@('Desktop.cs','Reader.cs')
 if($Check){$files+='DesktopCheck.cs'}
 $trees=[Microsoft.CodeAnalysis.SyntaxTree[]]@($files | ForEach-Object {
  $code=[IO.File]::ReadAllText("$PSScriptRoot\$_")
