@@ -961,7 +961,9 @@ partial class HubApp {
   var d=new PixelWindow{Text=win.Text+"  /  "+title,ClientSize=new Size(Px(w,initial),Px(h,initial)),StartPosition=FormStartPosition.CenterScreen,Icon=icon,Font=Face(),BackColor=C("F3F7F7"),TopMost=false,KeyPreview=true,AutoScaleMode=AutoScaleMode.None};
   d.MinimumSize=d.Size;d.KeyDown+=(s,e)=>{
    if(e.KeyCode!=Keys.Escape)return;
-   if(d==reader&&readingOnly)SetReadingOnly(false);else d.Close();
+   if(d==reader&&readingOnly)SetReadingOnly(false);
+   else if(d==reader&&singlePane&&showIndex)ShowIndex(false);
+   else d.Close();
    e.SuppressKeyPress=true;
   };return d;
  }
@@ -1127,7 +1129,7 @@ partial class HubApp {
   dismiss=readingMessage=null;dateRange=0;
   source=full=false;preferred=row==null?null:row.Id;markAfterRead=row!=null&&!row.i.IsTask?row.Id:null;
   updating=true;
-  readingOnly=false;
+  readingOnly=showIndex=false;
   if(reader!=null){
    LayoutReader();
    search.Clear();cats.SelectedIndex=0;kind.SelectedItem=view;versions.Checked=false;updating=false;RefreshReader();
@@ -1165,6 +1167,7 @@ partial class HubApp {
   list.commit=()=>{
    if(updating||list.SelectedIndex<0)return;
    var next=list.SelectedItem as Row;
+   if(singlePane&&showIndex&&!list.previewing)ShowIndex(false);
    if(next==selected){
     if(!list.previewing&&!next.i.IsTask&&next.i.seen==0&&markAfterRead!=next.Id){
      markAfterRead=next.Id;ShowRow();

@@ -6,6 +6,7 @@ using System.Windows.Forms;
 
 // Shared visual language for the floating inbox, navigation and reading pane.
 partial class HubApp {
+ const int MinReaderWidth=410,MinReaderHeight=342;
  static readonly int[] ReaderSizes={100,110,125,140,150};
  static int RowHeight(float z){return Math.Min(255,Px(ReaderRowHeight,z));}
  static float WindowScale(Control c){
@@ -30,7 +31,7 @@ partial class HubApp {
  }
  static float FitScale(float dpi,int percent,Rectangle area){
   // Keep every action reachable on a small laptop as well as a high-DPI display.
-  float fit=Math.Min((area.Width-32*dpi)/734f,(area.Height-54*dpi)/420f);
+  float fit=Math.Min((area.Width-32*dpi)/MinReaderWidth,(area.Height-54*dpi)/MinReaderHeight);
   return Math.Max(.75f,Math.Min(dpi*percent/100f,fit));
  }
  void SyncReaderScale(PixelWindow d){
@@ -59,7 +60,7 @@ partial class HubApp {
     categoryPanel.AutoScrollPosition=Point.Empty;
     d.SetReaderScale(next);
    }
-   var min=new Size(Px(734,next)+frame.Width,Px(420,next)+frame.Height);
+   var min=new Size(Px(MinReaderWidth,next)+frame.Width,Px(MinReaderHeight,next)+frame.Height);
    int maxW=area.Width-Px(14,dpi),maxH=area.Height-Px(14,dpi);
    d.MinimumSize=new Size(Math.Min(min.Width,maxW),Math.Min(min.Height,maxH));
    if(d.WindowState==FormWindowState.Normal){
@@ -100,6 +101,10 @@ partial class HubApp {
     m.Items.Add(choice);
    }
    m.Items.Add(new ToolStripSeparator());
+   if(!larger.Visible){
+    m.Items.Add("放大正文    Ctrl++",null,(s,e)=>ChangeZoom(10));
+    m.Items.Add("缩小正文    Ctrl+−",null,(s,e)=>ChangeZoom(-10));
+   }
    m.Items.Add("还原正文字号    Ctrl+0",null,(s,e)=>ChangeZoom(0));
    m.Items.Add(readingOnly?"恢复列表    F11":"专注阅读    F11",null,(s,e)=>SetReadingOnly(!readingOnly));
   });
@@ -253,7 +258,8 @@ partial class HubApp {
  int previewSlot;
  Label streamTitle,categoryTitle,searchHint,byline,divider,railRule;
  int dateRange;
- bool readingOnly;
+ bool readingOnly,singlePane,showIndex;
+ Button indexBtn,articleBtn;
  Button readingMode,displayBtn;
  readonly string[] dates={"全部日期","今天签发","近 7 天"};
  Button datesBtn,categoryBtn,clearSearch,clearAll,focusBtn,starBtn,smaller,larger,resetZoom;
@@ -302,6 +308,7 @@ partial class HubApp {
  void BuildStream(){
   stream=Put(reader,new SmoothPanel{BackColor=Color.White},192,0,350,720);
   streamTitle=Text(stream,"",18,13,218,36,15,Ink,true);
+  articleBtn=Btn(stream,"正文 ›",185,15,68,33,()=>ShowIndex(false),"E0F0EB",Teal);
   filters=Btn(stream,"筛选",270,15,64,33,FilterMenu,"EAF2F0");
   hints.SetToolTip(filters,"切换视图、选择分类或查看旧版");
   searchBox=Put(stream,new SmoothPanel{BackColor=C("F0F4F4")},16,59,318,38);
@@ -340,6 +347,7 @@ partial class HubApp {
   var edge=Put(detail,new Panel{BackColor=C(Rule)},0,0,1,720);
   edge.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left;
   readingBar=Put(detail,new SmoothPanel{BackColor=Color.White},1,0,657,62);
+  indexBtn=Btn(readingBar,"‹ 列表",13,14,58,34,()=>ShowIndex(true),"E0F0EB",Teal);
   displayBtn=Btn(readingBar,"界面 ▾",13,14,70,34,DisplayMenu,"E0F0EB",Teal);
   displayBtn.AccessibleName="阅读窗口大小";
   smaller=Btn(readingBar,"A−",16,15,36,32,()=>ChangeZoom(-10),"F1F5F4");
@@ -382,7 +390,7 @@ partial class HubApp {
  void Preview(int step){
   int index=Adjacent(step);
   if(index<0||index>=list.Items.Count)return;
-  if(!readingOnly)list.Focus();
+  if(!readingOnly&&stream.Visible)list.Focus();
   list.previewing=true;
   try{list.SelectedIndex=index;}finally{list.previewing=false;}
  }
@@ -414,8 +422,14 @@ partial class HubApp {
   hints.SetToolTip(resetZoom,"正文字号 "+resetZoom.Text+"  ·  点击还原  (Ctrl+0)");
   smaller.Enabled=opt.readingPercent>90;larger.Enabled=opt.readingPercent<150;
  }
+ void ShowIndex(bool value){
+  readingOnly=false;showIndex=value;
+  LayoutReader();
+  if(value)list.Focus();else body.Focus();
+ }
  void SetReadingOnly(bool value){
   readingOnly=value;
+  showIndex=!value&&singlePane;
   LayoutReader();
   if(value)body.Focus();else list.Focus();
  }
@@ -430,13 +444,16 @@ partial class HubApp {
   Place(fullBtn,x-=60,14,54,34,z);
   starBtn.Visible=star&&hasRow;
   focusBtn.Visible=focus&&hasRow;
-  Place(displayBtn,13,14,70,34,z);
-  Place(smaller,91,15,36,32,z);
-  bool percent=x>=230;
+  indexBtn.Visible=singlePane;
+  int offset=singlePane?64:0;
+  Place(displayBtn,13+offset,14,70,34,z);
+  bool zoom=x>=174+offset,percent=x>=230+offset;
+  smaller.Visible=larger.Visible=zoom;
+  Place(smaller,91+offset,15,36,32,z);
   resetZoom.Visible=percent;
-  Place(resetZoom,130,15,49,32,z);
-  Place(larger,percent?182:130,15,36,32,z);
-  readingMode.Visible=x>=311;
+  Place(resetZoom,130+offset,15,49,32,z);
+  Place(larger,(percent?182:130)+offset,15,36,32,z);
+  readingMode.Visible=x>=311&&!singlePane;
   readingMode.Text=readingOnly?"恢复列表":"专注阅读";
   Place(readingMode,226,14,78,34,z);
  }
@@ -445,17 +462,22 @@ partial class HubApp {
   float z=Zoom(reader);
   int w=(int)Math.Round(reader.ClientSize.Width/z),h=(int)Math.Round(reader.ClientSize.Height/z);
   bool wide=!readingOnly&&w>=1030&&h>=525;
-  stream.Visible=!readingOnly;
+  singlePane=w<724;
+  if(!singlePane)showIndex=false;
+  stream.Visible=!readingOnly&&(!singlePane||showIndex);
+  detail.Visible=!singlePane||!showIndex;
   int nav=wide?192:0;
-  int panel=Math.Min(386,Math.Max(310,(w-nav)*35/100));
-  int page=readingOnly?w:w-nav-panel;
+  int panel=singlePane?w:Math.Min(386,Math.Max(310,(w-nav)*35/100));
+  int page=readingOnly||singlePane?w:w-nav-panel;
   rail.Visible=wide;
   if(wide){
    Place(rail,0,0,nav,h,z);
    Place(categoryPanel,0,432,nav,h-444,z);SizeCategories();
   }
   Place(stream,nav,0,panel,h,z);
-  Place(streamTitle,18,13,panel-114,36,z);
+  articleBtn.Visible=singlePane;
+  Place(articleBtn,panel-166,15,68,33,z);
+  Place(streamTitle,18,13,panel-(singlePane?196:114),36,z);
   Place(filters,panel-89,15,73,33,z);
   Place(searchBox,16,59,panel-32,38,z);
   searchHint.Width=Px(panel-108,z);RefreshSearchBox();
@@ -466,7 +488,7 @@ partial class HubApp {
   filters.Text=wide?"筛选":"切换视图";
   divider.Width=stream.Width;
   Place(list,0,146,panel,h-146,z);
-  Place(detail,readingOnly?0:nav+panel,0,page,h,z);
+  Place(detail,readingOnly||singlePane?0:nav+panel,0,page,h,z);
   Place(readingBar,1,0,page-1,62,z);
   LayoutToolbar(page,z);
   LayoutArticle();
@@ -483,13 +505,18 @@ partial class HubApp {
   bool shortView=detail.ClientSize.Height<Px(560,z);
   meta.SetBounds(pad,Px(shortView?72:84,z),width,Px(25,z));
   int titleHeight=TextRenderer.MeasureText(subject.Text,subject.Font,new Size(width,int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height;
-  int maxLines=shortView?2:3;
+  int maxLines=detail.Height<Px(350,z)?1:shortView?2:3;
   subject.SetBounds(pad-1,meta.Bottom+Px(6,z),width,Math.Max(Px(38,z),Math.Min(maxLines*subject.Font.Height,titleHeight+Px(6,z))));
   byline.SetBounds(pad,subject.Bottom+Px(5,z),width,Px(24,z));
   int top=byline.Bottom+Px(shortView?12:21,z);
   bool showPager=selected!=null&&detail.Height-top>=Px(230,z);
   pager.Visible=showPager;
   pager.SetBounds(pad,detail.Height-Px(54,z),width,Px(47,z));
+  bool tight=pager.Width<Px(360,z);
+  Place(previousEntry,0,7,tight?62:76,33,z);
+  Place(pageCount,tight?64:80,7,tight?74:88,33,z);
+  Place(nextEntry,tight?140:172,7,tight?62:76,33,z);
+  readToggle.Width=Px(tight?82:100,z);
   readToggle.Left=pager.Width-readToggle.Width;
   int bottom=showPager?pager.Top-Px(8,z):detail.ClientSize.Height-Px(18,z);
   brief.Visible=false;
@@ -504,11 +531,11 @@ partial class HubApp {
     brief.SetBounds(pad,top,width,Math.Min(max,height));brief.Visible=true;top=brief.Bottom+Px(18,z);
    }
   }
-  body.SetBounds(pad+1,top,width,Math.Max(Px(70,z),bottom-top));
+  body.SetBounds(pad+1,top,width,Math.Max(1,bottom-top));
  }
  void Shortcut(object sender,KeyEventArgs e){
   if(e.KeyCode==Keys.F11)SetReadingOnly(!readingOnly);
-  else if(e.Control&&e.KeyCode==Keys.F){if(readingOnly)SetReadingOnly(false);search.Focus();search.SelectAll();}
+  else if(e.Control&&e.KeyCode==Keys.F){if(singlePane)ShowIndex(true);else if(readingOnly)SetReadingOnly(false);search.Focus();search.SelectAll();}
   else if(e.Control&&e.KeyCode==Keys.Enter)ToggleTask(selected);
   else if(e.Control&&(e.KeyCode==Keys.Oemplus||e.KeyCode==Keys.Add))ChangeZoom(10);
   else if(e.Control&&(e.KeyCode==Keys.OemMinus||e.KeyCode==Keys.Subtract))ChangeZoom(-10);

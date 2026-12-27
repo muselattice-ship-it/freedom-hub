@@ -1,6 +1,9 @@
 using System;using System.IO;using System.Linq;using System.Threading.Tasks;using System.Windows.Forms;using System.Drawing;partial class HubApp {
  void AssertOk(bool ok,string name){
-  if(!ok)throw new Exception("FAIL "+name+" / "+status);
+  if(!ok){
+   File.AppendAllText("checks.txt","FAIL "+name+"\n");
+   throw new Exception("FAIL "+name+" / "+status);
+  }
   File.AppendAllText("checks.txt","OK "+name+"\n");
  }
  // RichEdit does not draw into Control.DrawToBitmap. Render the same document into the test capture.
@@ -101,6 +104,18 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   FitReader(d,1.25f,laptop,Rectangle.Empty,true);
   AssertOk(d.Width<=laptop.Width&&d.Height<=laptop.Height,"large UI fits a small work area");
   CheckReaderGeometry("small display");
+  AssertOk(singlePane&&indexBtn.Visible&&detail.Visible&&!stream.Visible,"small display prioritizes reading");
+  indexBtn.PerformClick();
+  AssertOk(stream.Visible&&articleBtn.Visible&&filters.Visible&&!detail.Visible,"narrow list and filters available");
+  articleBtn.PerformClick();
+  AssertOk(detail.Visible&&!stream.Visible&&selected.Id==id&&selected.i.seen==seen,"return to article preserves state");
+  Shortcut(reader,new KeyEventArgs(Keys.Control|Keys.F));
+  AssertOk(stream.Visible&&search.Visible,"narrow search shows list");
+  ShowIndex(false);
+  d.MinimumSize=Size.Empty;
+  d.ClientSize=new Size(d.Px(410),d.Px(342));
+  CheckReaderGeometry("smallest reader");
+  AssertOk(indexBtn.Visible&&displayBtn.Visible&&body.Height>0,"narrow reader retains size controls");
   opt.readerPercent=100;
   FitReader(d,WindowScale(d),location,Rectangle.Empty,true);
   SetReaderSize(125);
