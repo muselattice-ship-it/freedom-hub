@@ -1118,6 +1118,41 @@ partial class HubApp {
   });
  }
  void ToggleRaw(){source=!source;ShowRow();}
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+ [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int command);
+ [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attr,out int value,int size);
+ static bool ReaderVisible(Form d){
+  if(d==null||d.IsDisposed||!d.IsHandleCreated||!d.Visible||d.WindowState==FormWindowState.Minimized||!IsWindowVisible(d.Handle))return false;
+  int cloaked;
+  if(DwmGetWindowAttribute(d.Handle,14,out cloaked,sizeof(int))==0&&cloaked!=0)return false;
+  return Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(d.Bounds));
+ }
+ void PresentReader(PixelWindow d){
+  if(d!=reader||d.IsDisposed||closing||opt.privacy)return;
+  if(d.WindowState==FormWindowState.Minimized)d.WindowState=FormWindowState.Normal;
+  if(!d.Visible)d.Show();
+  // A hidden process launch can leave the first native window hidden even when
+  // WinForms reports Visible. Show it explicitly on this user request.
+  if(!IsWindowVisible(d.Handle))ShowWindow(d.Handle,5); // SW_SHOW
+  if(!Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(d.Bounds))){
+   d.WindowState=FormWindowState.Normal;
+   FitReader(d,WindowScale(win),Screen.FromControl(win).WorkingArea,Rectangle.Empty,true);
+  }
+  SyncReaderScale(d);
+  d.BringToFront();d.Activate();d.Update();
+ }
+ Func<Form,bool> readerInFront=d=>GetForegroundWindow()==d.Handle;
+ void ConfirmReading(Row x,int n){
+  if(n!=ticket||selected!=x||markAfterRead!=x.Id)return;
+  markAfterRead=null;
+  if(x.i.IsTask||x.i.seen!=0||opt.privacy||closing||!ReaderVisible(reader))return;
+  if(!body.Visible||!body.IsHandleCreated||!IsWindowVisible(body.Handle)||body.TextLength==0)return;
+  var area=body.RectangleToScreen(body.ClientRectangle);
+  if(!Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(area)))return;
+  body.Update();
+  if(n!=ticket||selected!=x||!ReaderVisible(reader)||!readerInFront(reader))return;
+  readingMessage=x.Id;Change(x,"seen",true);
+ }
  void Read(Row row,bool inbox=false,string requestedView=null){
   Restore();
   if(opt.privacy){Tell("隐私模式已开启。请点击眼睛图标后查看。");return;}
@@ -1133,8 +1168,7 @@ partial class HubApp {
   if(reader!=null){
    LayoutReader();
    search.Clear();cats.SelectedIndex=0;kind.SelectedItem=view;versions.Checked=false;updating=false;RefreshReader();
-   if(reader.WindowState==FormWindowState.Minimized)reader.WindowState=FormWindowState.Normal;
-   SyncReaderScale((PixelWindow)reader);reader.Activate();return;
+   PresentReader((PixelWindow)reader);return;
   }
   var working=Screen.FromControl(win).WorkingArea;
   var d=(PixelWindow)(reader=Dialog("阅读中心",1200,740));d.BackColor=Color.White;
@@ -1182,7 +1216,7 @@ partial class HubApp {
   search.TextChanged+=(s,e)=>{RefreshSearchBox();FilterReader(true);};
   cats.SelectedIndexChanged+=(s,e)=>FilterReader(false);kind.SelectedIndexChanged+=(s,e)=>FilterReader(false);
 
-  updating=false;RefreshReader();d.Show();d.Activate();
+  updating=false;RefreshReader();PresentReader(d);
  }
  void RefreshReader(bool keep=false){
   updating=true;
@@ -1433,7 +1467,7 @@ partial class HubApp {
   if(await Task.WhenAny(delay,read)==delay&&ticket==n&&reader!=null)body.Text="读取中…";
   var res=await read;
   if(ticket!=n||reader==null)return;
-  if(res==null){Summary(null);body.Text="暂时无法读取，请刷新重试。";return;}
+  if(res==null){markAfterRead=null;Summary(null);body.Text="暂时无法读取，请刷新重试。";return;}
   string content=source?res.raw:res.raw.Substring(res.raw.IndexOf("\n---\n",4,StringComparison.Ordinal)+5).Trim();
   if(!source&&!full&&i.id!="")content=Section(content,i.title);
   string abstractText=source||full?null:i.summary;
@@ -1447,8 +1481,10 @@ partial class HubApp {
   }finally{body.Parent.ResumeLayout();}
   displayed=key;body.Select(0,0);body.ScrollToCaret();
   if(markAfterRead==x.Id){
-   markAfterRead=null;
-   if(!i.IsTask&&i.seen==0){readingMessage=x.Id;Change(x,"seen",true);}
+   // Yield until the open handler has presented the reader. A late reply from
+   // a previous entry must never consume another entry's unread state.
+   await Task.Yield();
+   ConfirmReading(x,n);
   }
  }
 }

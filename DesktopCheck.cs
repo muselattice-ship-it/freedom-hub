@@ -255,6 +255,10 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
  async Task Test(){
   try{
    timer.Stop();
+   // Automated checks run on shared or non-interactive desktops. Drive focus
+   // deterministically, but always test real HWND visibility, size and placement.
+   bool active=false;
+   readerInFront=d=>active;
    AssertOk(ready&&rows.Count==0&&demo,"empty demo");
    Shot(win,"empty");
    AssertOk(!win.TopMost&&!pinMenu.Checked,"pin off on first run");
@@ -316,9 +320,35 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
    await Until(()=>!roll.Running&&win.Height==openHeight&&feed.Visible,"reverse and expand");
    Hide();AssertOk(!win.Visible&&tray.Visible,"hide with tray");
    Restore();AssertOk(win.Visible,"restore");
-   Read(rows.First(x=>x.i.id=="reader"));
+   // Enter through the actual card hit target, not the checkbox. The test launcher
+   // uses a hidden startup style, so Form.Visible alone does not prove it opened.
+   Action openMessage=()=>feed.Controls.OfType<Sheet>().Single(c=>c.row.i.id=="reader").CheckAt(win.Px(112),win.Px(50));
+   openMessage();
+   AssertOk(ReaderVisible(reader)&&IsWindowVisible(body.Handle),"first card opens a native reader after hidden startup");
+   await Until(()=>displayed!=null&&markAfterRead==null,"read attempt settles when backgrounded");
+   await Send(new{cmd="refresh"});
+   AssertOk(rows.Single(x=>x.i.id=="reader").i.seen==0,"background reader preserves unread in storage");
+   active=true;
+   openMessage();
+   reader.Hide();
+   await Until(()=>displayed!=null&&markAfterRead==null,"hidden during load");
+   await Send(new{cmd="refresh"});
+   AssertOk(rows.Single(x=>x.i.id=="reader").i.seen==0,"hidden reader preserves unread in storage");
+   openMessage();
+   AssertOk(ReaderVisible(reader),"another click restores hidden reader");
+   reader.WindowState=FormWindowState.Minimized;
+   await Until(()=>displayed!=null&&markAfterRead==null,"minimized during load");
+   await Send(new{cmd="refresh"});
+   AssertOk(rows.Single(x=>x.i.id=="reader").i.seen==0,"minimized reader preserves unread in storage");
+   openMessage();
+   AssertOk(ReaderVisible(reader),"card restores minimized reader");
    await Until(()=>selected.i.seen==1&&body.Text.Contains("未读管理")&&!body.Text.Contains("##")&&!body.Text.Contains("聚合面板"),"open section marks only one read");
    AssertOk(list.Items.Count==1&&(string)kind.SelectedItem=="未读","reader hides read item");
+   ShowWindow(reader.Handle,0);
+   AssertOk(!IsWindowVisible(reader.Handle),"simulate native hidden state");
+   Read(rows.First(x=>x.i.id=="reader"));
+   AssertOk(ReaderVisible(reader)&&IsWindowVisible(body.Handle),"visible flag and native visibility resynchronized");
+   await Until(()=>displayed!=null&&markAfterRead==null,"reopen already read message");
    SelectView(1);
    await Until(()=>list.Items.Count==2&&selected.i.id=="reader"&&displayed!=null,"reader all shows checked item");
    AssertOk(!body.Text.Contains("报告结束")&&body.Text.Contains("正文传输"),"clean reading view");
