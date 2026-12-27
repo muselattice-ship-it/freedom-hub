@@ -44,6 +44,80 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   if(views[index].Visible)views[index].PerformClick();
   else kind.SelectedItem=readerViews[index];
  }
+ static bool CloseTo(float a,float b){return Math.Abs(a-b)<.015f;}
+ void CheckReaderGeometry(string label){
+  var d=(PixelWindow)reader;
+  var actions=readingBar.Controls.OfType<Button>().Where(b=>b.Visible).OrderBy(b=>b.Left).ToArray();
+  AssertOk(actions.All(b=>b.Left>=0&&b.Right<=readingBar.Width)&&
+     actions.Skip(1).Select((b,n)=>actions[n].Right<=b.Left).All(ok=>ok),label+" toolbar fits");
+  AssertOk(CloseTo(subject.Font.Size,24f*d.factor)&&CloseTo(todoBtn.Font.Size,9.5f*96f/72f*d.factor)
+     &&list.ItemHeight==RowHeight(d.factor),label+" title, toolbar and row scale together");
+  AssertOk(body.Top>byline.Bottom&&(!pager.Visible||body.Bottom<=pager.Top)&&body.Bottom<=detail.Height
+     &&(!pager.Visible||!readToggle.Visible||nextEntry.Right<=readToggle.Left),label+" reading space");
+  AssertOk(CloseTo(body.ZoomFactor,d.factor/WindowScale(body)*opt.readingPercent/100f),label+" document zoom");
+ }
+ async Task CheckReaderDpi(){
+  // Emulate a process that started on a different DPI. Only the test process's
+  // startup hint changes. Use the real HWND as the expected monitor DPI.
+  float boot=initial,originalFloat=win.factor;
+  int originalWidth=win.Width;
+  reader.Close();
+  opt.readingPercent=110;
+  try{
+   initial=WindowScale(win)>1.05f?1f:1.5f;
+   Read(null);
+   await Until(()=>displayed!=null&&body.IsHandleCreated&&selected!=null,"reopen after display change");
+   await Task.Delay(80);
+   AssertOk(CloseTo(Zoom(reader),FitScale(WindowScale(reader),100,Screen.FromControl(reader).WorkingArea)),
+    "new reader takes live window DPI instead of cached startup DPI");
+   CheckReaderGeometry("reopened");
+  }finally{initial=boot;}
+  var d=(PixelWindow)reader;
+  var location=Screen.FromControl(reader).WorkingArea;
+  var baseSize=d.ClientSize;
+  string id=selected.Id;
+  int seen=selected.i.seen;
+  AssertOk(seen==0,"fresh preview starts unread");
+  body.Select(1,2);
+  foreach(int percent in new[]{125,150,110,100}){
+   SetReaderSize(percent);
+   CheckReaderGeometry("window "+percent);
+   AssertOk(d.Width<=location.Width&&d.Height<=location.Height&&originalWidth==win.Width&&CloseTo(originalFloat,win.factor)
+      &&LoadOptions(prefs,"").readerPercent==percent,"isolated and saved reader size "+percent);
+  }
+  AssertOk(Math.Abs(d.ClientSize.Width-baseSize.Width)<3&&Math.Abs(d.ClientSize.Height-baseSize.Height)<3,
+     "restoring reader size undoes screen clamping");
+  AssertOk(body.SelectionStart==1&&body.SelectionLength==2&&selected.Id==id&&selected.i.seen==seen,
+     "window resizing preserves selection and unread state");
+  // Exercise the actual per-monitor callback repeatedly, using simulated work areas.
+  var simulated=new Rectangle(location.Left,location.Top,3840,2160);
+  foreach(float factor in new[]{1f,1.25f,1.5f,2f,2.5f,1f}){
+   FitReader(d,factor,simulated,Rectangle.Empty,true);
+   AssertOk(CloseTo(d.factor,factor),"DPI transition "+factor);
+   CheckReaderGeometry("DPI "+factor);
+  }
+  var laptop=new Rectangle(location.Left,location.Top,1024,720);
+  opt.readerPercent=150;
+  FitReader(d,1.25f,laptop,Rectangle.Empty,true);
+  AssertOk(d.Width<=laptop.Width&&d.Height<=laptop.Height,"large UI fits a small work area");
+  CheckReaderGeometry("small display");
+  opt.readerPercent=100;
+  FitReader(d,WindowScale(d),location,Rectangle.Empty,true);
+  SetReaderSize(125);
+  await Send(new{cmd="refresh"});
+  AssertOk(rows.Single(x=>x.Id==id).i.seen==seen,"rescaling never writes a read flag");
+  reader.Close();Read(null);
+  await Until(()=>displayed!=null&&body.IsHandleCreated&&selected!=null,"open with saved custom reader size");
+  await Task.Delay(90);
+  AssertOk(CloseTo(Zoom(reader),FitScale(WindowScale(reader),125,Screen.FromControl(reader).WorkingArea))&&resetZoom.Text=="110%",
+   "remember interface and text sizes independently");
+  CheckReaderGeometry("custom first load");
+  SetReaderSize(100);
+  for(int j=0;j<4;j++)FormatPage(body.Handle,0x20A,new IntPtr((-120<<16)|8),IntPtr.Zero);
+  AssertOk(opt.readingPercent==90&&resetZoom.Text=="90%"&&CloseTo(body.ZoomFactor,.9f),"Ctrl wheel uses bounded reading preference");
+  ChangeZoom(0);
+  AssertOk(opt.readingPercent==100&&CloseTo(body.ZoomFactor,1),"restore body after wheel");
+ }
  async Task CheckReader(){
   // Let the bundled demo command populate the isolated demo store. Never open an import dialog.
   var demoReply=await worker.Request(new{cmd="samples"});
@@ -73,6 +147,7 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   ResetReader();
   await Until(()=>list.Items.Count==11&&displayed!=null,"reset all filters");
   AssertOk(cats.SelectedIndex==0&&dateRange==0&&!versions.Checked,"reset all dimensions");
+  await CheckReaderDpi();
   var item=current.Single(x=>x.i.id=="first-export");
   preferred=item.Id;FilterReader(false);
   await Until(()=>displayed!=null&&selected.Id==item.Id&&body.Text.Contains("权限窗口"),"readable mixed-category preview");
@@ -80,6 +155,14 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   list.TopIndex=0;
   await Task.Delay(240);
   Shot(reader,"article");
+  int slot=list.SelectedIndex;
+  if(pager.Visible){
+   nextEntry.PerformClick();
+   await Until(()=>list.SelectedIndex==slot+1&&displayed!=null,"next preview button");
+   previousEntry.PerformClick();
+   await Until(()=>selected.Id==item.Id&&displayed!=null&&selected.i.seen==0,"previous preview keeps unread");
+   AssertOk(readToggle.Visible&&readToggle.Text=="标为已读","explicit read action for preview");
+  }
   var previousSize=reader.ClientSize;
   int oldTop=list.TopIndex;
   body.Select(1,2);
@@ -121,6 +204,7 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   await Until(()=>displayed!=null&&selected.i.id=="proofread","overdue preview");
   await Task.Delay(200);
   Shot(reader,"priority");
+  AssertOk(!readToggle.Visible,"no read command for tasks");
   todoBtn.PerformClick();
   await Until(()=>list.Items.Count==3&&selected.i.id!="proofread"&&rows.Any(x=>x.i.id=="proofread"&&x.i.done),"complete moves out of priority");
   SelectView(3);
@@ -143,11 +227,11 @@ using System;using System.IO;using System.Linq;using System.Threading.Tasks;usin
   await Until(()=>list.Items.Count==11&&displayed!=null,"search reset");
   preferred=normal.Id;FilterReader(false);
   await Until(()=>displayed!=null&&selected.Id==normal.Id,"pending no deadline");
-  focusBtn.PerformClick();
+  if(focusBtn.Visible)focusBtn.PerformClick();else Flag("focus");
   await Until(()=>selected.i.manual_focus&&meta.Text.Contains("手动重点")&&views[5].number=="5","manual focus enters priority once");
-  focusBtn.PerformClick();
+  if(focusBtn.Visible)focusBtn.PerformClick();else Flag("focus");
   await Until(()=>!selected.i.focus&&views[5].number=="4","remove manual focus");
-  starBtn.PerformClick();
+  if(starBtn.Visible)starBtn.PerformClick();else Flag("star");
   await Until(()=>selected.i.star==1&&!selected.i.focus,"favorite independent of focus");
   Privacy();
   AssertOk(reader==null&&!priorityBtn.Visible&&feed.Controls.OfType<Sheet>().All(c=>c.row==null),"private category and priority data hidden");

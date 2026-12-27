@@ -54,7 +54,7 @@ public class Options {
  public float screenScale;
  public string folder="",expected="";
  public int hour=20;
- public int readingPercent=100;
+ public int readingPercent=100,readerPercent=100;
  public bool quiet=true;
 }
 
@@ -305,6 +305,8 @@ partial class HubApp {
  class PixelWindow:Form{
   public float factor=initial;
   public Action resized;
+  public Action<float,Rectangle> dpiChanged;
+  public bool resizing;
   public int Px(int n){return HubApp.Px(n,factor);}
   public void ResizeDpi(float next){
    if(next<.75f||next>6||Math.Abs(next-factor)<.01f)return;
@@ -316,17 +318,30 @@ partial class HubApp {
    if(resized!=null)resized();else MinimumSize=Size;
    ResumeLayout();Invalidate(true);
   }
+  // Keep a single scale for all custom-drawn controls. RichEdit has its own DPI-aware
+  // document and zoom. Changing its Font would overwrite the formatting of every span.
+  public void SetReaderScale(float next){
+   if(Math.Abs(factor-next)<.001f)return;
+   float ratio=next/factor;
+   factor=next;
+   ResizeChildren(this,ratio);
+  }
   void ResizeChildren(Control parent,float ratio){
    foreach(Control c in parent.Controls){
     if(!(c.Tag is Rectangle))continue;
     var r=(Rectangle)c.Tag;
     c.Bounds=Rect(r.X,r.Y,r.Width,r.Height,factor);
-    if(c is InboxList)((InboxList)c).ItemHeight=Px(ReaderRowHeight);
+    if(c is InboxList)((InboxList)c).ItemHeight=RowHeight(factor);
     ResizeChildren(c,ratio);
-    if(!(c is Panel))c.Font=Scaled(c.Font,ratio);
+    if(!(c is Panel)&&!(c is RichTextBox))c.Font=Scaled(c.Font,ratio);
    }
   }
   protected override void WndProc(ref Message m){
+   if(m.Msg==0x02E0&&dpiChanged!=null&&m.LParam!=IntPtr.Zero){
+    var b=(Bounds)Marshal.PtrToStructure(m.LParam,typeof(Bounds));
+    dpiChanged((m.WParam.ToInt64()&65535)/96f,Rectangle.FromLTRB(b.l,b.t,b.r,b.b));
+    m.Result=IntPtr.Zero;return;
+   }
    if(m.Msg==0x02E0 && resized!=null){
     var b=(Bounds)Marshal.PtrToStructure(m.LParam,typeof(Bounds));
     Location=new Point(b.l,b.t);
@@ -1083,7 +1098,7 @@ partial class HubApp {
   Change(x,x.i.done||x.i.action_required?"done":"todo",!x.i.done);
  }
  void Popup(Button anchor,Action<ContextMenuStrip> build){
-  var m=new ContextMenuStrip{Font=Face(10),ShowImageMargin=true};
+  var m=new ContextMenuStrip{Font=At(Zoom(anchor),10.5f),ShowImageMargin=true};
   build(m);m.Closed+=(a,b)=>{if(anchor.IsHandleCreated)anchor.BeginInvoke(new Action(m.Dispose));else m.Dispose();};m.Show(anchor,0,anchor.Height);
  }
  void More(){
@@ -1116,13 +1131,14 @@ partial class HubApp {
   if(reader!=null){
    LayoutReader();
    search.Clear();cats.SelectedIndex=0;kind.SelectedItem=view;versions.Checked=false;updating=false;RefreshReader();
-   reader.WindowState=FormWindowState.Normal;reader.Activate();return;
+   if(reader.WindowState==FormWindowState.Minimized)reader.WindowState=FormWindowState.Normal;
+   SyncReaderScale((PixelWindow)reader);reader.Activate();return;
   }
   var working=Screen.FromControl(win).WorkingArea;
-  int width=Math.Max(734,Math.Min(1200,(int)(working.Width/initial)-36));
-  int height=Math.Max(420,Math.Min(740,(int)(working.Height/initial)-66));
-  var d=(PixelWindow)(reader=Dialog("阅读中心",width,height));d.BackColor=Color.White;
-  d.MinimumSize=new Size(d.Px(734),d.Px(420));
+  var d=(PixelWindow)(reader=Dialog("阅读中心",1200,740));d.BackColor=Color.White;
+  d.StartPosition=FormStartPosition.Manual;
+  d.MinimumSize=Size.Empty;
+  d.Location=new Point(working.Left+10,working.Top+10);
   d.FormClosed+=(s,e)=>{
    reader=null;displayed=null;selected=null;summaryText=null;ticket++;queryId++;
    cats.Dispose();kind.Dispose();versions.Dispose();categoryLinks.Clear();
@@ -1132,9 +1148,18 @@ partial class HubApp {
   kind.Items.AddRange(readerViews.Concat(new[]{"已读","研究","P0","P1","P2","P3"}).ToArray());kind.SelectedItem=view;
   versions=new CheckBox();
   BuildNavigation();BuildStream();BuildDetail();
-  d.resized=()=>{d.MinimumSize=new Size(d.Px(734),d.Px(420));LayoutReader();};
-  d.ClientSizeChanged+=(s,e)=>LayoutReader();
-  d.Shown+=(a,b)=>d.BeginInvoke(new Action(()=>{if(!d.IsDisposed){LayoutReader();list.Focus();}}));
+  RememberReaderSize(d);
+  d.dpiChanged=(scale,bounds)=>{
+   FitReader(d,scale,Screen.FromRectangle(bounds).WorkingArea,bounds,false);
+   // Child HWNDs may not have received their new monitor DPI yet.
+   if(d.IsHandleCreated)d.BeginInvoke(new Action(()=>{if(reader==d&&!d.IsDisposed)ApplyZoom();}));
+  };
+  d.ClientSizeChanged+=(s,e)=>{if(!d.resizing&&reader==d)LayoutReader();};
+  d.Activated+=(s,e)=>SyncReaderScale(d);
+  d.Shown+=(a,b)=>d.BeginInvoke(new Action(()=>{
+   if(!d.IsDisposed&&reader==d){SyncReaderScale(d);ApplyZoom();list.Focus();}
+  }));
+  FitReader(d,WindowScale(win),working,Rectangle.Empty,true);
   d.KeyDown+=Shortcut;
   LayoutReader();
   list.commit=()=>{
@@ -1148,7 +1173,9 @@ partial class HubApp {
    }
    selected=next;source=full=false;markAfterRead=selected.i.IsTask||list.previewing?null:selected.Id;ShowRow();
   };
-  list.SelectedIndexChanged+=(s,e)=>{if(!list.choosing)list.commit();};
+  // WinForms can raise SelectedIndexChanged when row height or the HWND changes.
+  // Only a real choice may open an entry. Repainting the current preview is passive.
+  list.SelectedIndexChanged+=(s,e)=>{if(!list.choosing&&!d.resizing&&list.SelectedItem!=selected)list.commit();};
   search.TextChanged+=(s,e)=>{RefreshSearchBox();FilterReader(true);};
   cats.SelectedIndexChanged+=(s,e)=>FilterReader(false);kind.SelectedIndexChanged+=(s,e)=>FilterReader(false);
 
@@ -1214,6 +1241,7 @@ partial class HubApp {
    idx=Math.Min(previousIndex,list.Items.Count-1);
   }
   if(selected==null&&list.Items.Count>0){list.SelectedIndex=Math.Max(idx,0);selected=(Row)list.SelectedItem;}
+  previewSlot=list.SelectedIndex<0?Math.Max(0,previousIndex):list.SelectedIndex;
   if(keep&&top>=0&&top<list.Items.Count)list.TopIndex=top;
   if(list.SelectedIndex>=0&&(list.SelectedIndex<list.TopIndex||list.GetItemRectangle(list.SelectedIndex).Bottom>list.ClientSize.Height))
    list.TopIndex=Math.Max(0,list.SelectedIndex-Math.Max(0,list.ClientSize.Height/list.ItemHeight-1));
@@ -1381,6 +1409,7 @@ partial class HubApp {
  async void ShowRow(bool keep=false){
   int n=++ticket;var x=selected;
   DetailHeader(x);
+  UpdatePager();
   if(x==null){
    displayed=null;
    string mode=(string)kind.SelectedItem;

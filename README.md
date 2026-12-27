@@ -18,6 +18,8 @@ A local-first Windows inbox for Markdown reports. Separate reading from action, 
 
 从「优先处理」开始，先核对逾期和今天到期的任务，再看还没读或没做的重点。要回查处理过的内容，选「重点」或「已完成」。阅读中心可以组合分类、签发日期和搜索词，按 F11 可专注阅读，J / K 只预览。
 
+当前源码支持独立调节阅读窗口和正文字号。列表和按钮一起偏小时点「界面」，只想放大正文时点「A+」。阅读区底部可连续预览上一条和下一条，调整界面和预览时会保留未读状态。
+
 ## 快速体验
 
 **Windows 桌面版**使用 C# WinForms 和 Python。准备 64 位 Windows、.NET Framework 4.8、PowerShell 7 和 Python 3.11。确保终端能运行 python.exe。仓库提供源码，首次使用需编译。
